@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
+
 CHANNEL_ID = int(
     os.environ.get(
         "CHANNEL_ID",
@@ -33,9 +34,7 @@ CHANNEL_ID = int(
 )
 
 if not BOT_TOKEN:
-    raise ValueError(
-        "BOT_TOKEN environment variable is required"
-    )
+    raise ValueError("BOT_TOKEN environment variable is required")
 
 
 CHANNELS = list(dict.fromkeys([
@@ -147,8 +146,10 @@ def get_db():
         DB_PATH,
         timeout=30
     )
+
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
+
     return conn
 
 
@@ -182,26 +183,21 @@ def init_db():
         }
 
         if "failure_count" not in columns:
-            c.execute(
-                """
+            c.execute("""
                 ALTER TABLE dead_cache
                 ADD COLUMN failure_count INTEGER DEFAULT 1
-                """
-            )
+            """)
 
         conn.commit()
 
     finally:
         conn.close()
 
-    logger.info(
-        f"Database initialized at {DB_PATH}"
-    )
+    logger.info("Database initialized at %s", DB_PATH)
 
 
 def clean_old_proxies():
     conn = get_db()
-
     deleted = 0
 
     try:
@@ -221,16 +217,13 @@ def clean_old_proxies():
         )
 
         deleted = c.rowcount
-
         conn.commit()
 
     finally:
         conn.close()
 
     if deleted:
-        logger.info(
-            f"Cleaned {deleted} old proxies."
-        )
+        logger.info("Cleaned %s old proxies.", deleted)
 
 
 def get_sent_proxy_hashes():
@@ -251,8 +244,8 @@ def get_sent_proxy_hashes():
     sent_count = len(rows)
 
     logger.info(
-        f"Loaded {sent_count} previously sent proxies "
-        f"from database"
+        "Loaded %s previously sent proxies from database",
+        sent_count
     )
 
     return {
@@ -269,7 +262,6 @@ def mark_as_sent_batch(proxies):
 
     try:
         c = conn.cursor()
-
         now = datetime.now()
 
         data = [
@@ -298,7 +290,8 @@ def mark_as_sent_batch(proxies):
         conn.close()
 
     logger.info(
-        f"Marked {len(proxies)} proxies as sent."
+        "Marked %s proxies as sent.",
+        len(proxies)
     )
 
 
@@ -390,9 +383,9 @@ def record_channel_failure(url):
 
     if failure_count >= DEAD_FAILURE_THRESHOLD:
         logger.warning(
-            f"Channel reached dead threshold: "
-            f"{url} "
-            f"({failure_count} failures)"
+            "Channel reached dead threshold: %s (%s failures)",
+            url,
+            failure_count
         )
 
     return failure_count
@@ -417,7 +410,6 @@ def remove_from_dead_cache(url):
 
 def clean_dead_cache():
     conn = get_db()
-
     deleted = 0
 
     try:
@@ -437,7 +429,6 @@ def clean_dead_cache():
         )
 
         deleted = c.rowcount
-
         conn.commit()
 
     finally:
@@ -445,7 +436,8 @@ def clean_dead_cache():
 
     if deleted:
         logger.info(
-            f"Cleaned {deleted} old dead cache entries."
+            "Cleaned %s old dead cache entries.",
+            deleted
         )
 
 
@@ -469,45 +461,26 @@ class MTProtoSocksExtractor:
             "Accept-Language": "en-US,en;q=0.5",
         })
 
-        self.sent_hashes = (
-            get_sent_proxy_hashes()
-        )
+        self.sent_hashes = get_sent_proxy_hashes()
+        self.dead_cache = get_dead_cache()
 
-        self.dead_cache = (
-            get_dead_cache()
-        )
-
-    def should_skip_channel(
-        self,
-        url: str
-    ) -> bool:
+    def should_skip_channel(self, url: str) -> bool:
         return url in self.dead_cache
 
-    def update_dead_cache(
-        self,
-        url: str
-    ):
-        failure_count = record_channel_failure(
-            url
-        )
+    def update_dead_cache(self, url: str):
+        failure_count = record_channel_failure(url)
 
         if failure_count >= DEAD_FAILURE_THRESHOLD:
             self.dead_cache.add(url)
 
-    def is_proxy_already_sent(
-        self,
-        proxy: str
-    ) -> bool:
+    def is_proxy_already_sent(self, proxy: str) -> bool:
         proxy_hash = hashlib.md5(
             proxy.encode("utf-8")
         ).hexdigest()
 
         return proxy_hash in self.sent_hashes
 
-    def has_ad_keywords(
-        self,
-        text: str
-    ) -> bool:
+    def has_ad_keywords(self, text: str) -> bool:
         if not text:
             return False
 
@@ -521,11 +494,7 @@ class MTProtoSocksExtractor:
 
         return matches >= 2
 
-    def extract_from_text(
-        self,
-        text: str
-    ) -> List[str]:
-
+    def extract_from_text(self, text: str) -> List[str]:
         out = []
 
         if not text:
@@ -549,31 +518,20 @@ class MTProtoSocksExtractor:
                     out.extend(matches)
 
             except re.error as e:
-                logger.error(
-                    f"Regex error: {e}"
-                )
+                logger.error("Regex error: %s", e)
 
         cleaned = []
 
         for proxy in out:
             proxy = proxy.strip()
-
-            proxy = proxy.rstrip(
-                ".,;)]}>\"'،؛"
-            )
+            proxy = proxy.rstrip(".,;)]}>\"'،؛")
 
             if proxy:
                 cleaned.append(proxy)
 
-        return list(
-            dict.fromkeys(cleaned)
-        )
+        return list(dict.fromkeys(cleaned))
 
-    def extract_webproxy_from_text(
-        self,
-        text: str
-    ) -> List[str]:
-
+    def extract_webproxy_from_text(self, text: str) -> List[str]:
         out = []
 
         if not text:
@@ -597,53 +555,31 @@ class MTProtoSocksExtractor:
                     out.extend(matches)
 
             except re.error as e:
-                logger.error(
-                    f"WebProxy regex error: {e}"
-                )
+                logger.error("WebProxy regex error: %s", e)
 
         cleaned = []
 
         for proxy in out:
             proxy = proxy.strip()
-
-            proxy = proxy.rstrip(
-                ".,;)]}>\"'،؛"
-            )
+            proxy = proxy.rstrip(".,;)]}>\"'،؛")
 
             if proxy:
                 cleaned.append(proxy)
 
-        return list(
-            dict.fromkeys(cleaned)
-        )
+        return list(dict.fromkeys(cleaned))
 
-    def is_webproxy_url(
-        self,
-        url: str
-    ) -> bool:
-
+    def is_webproxy_url(self, url: str) -> bool:
         return is_webproxy_string(url)
 
-    def is_webproxy(
-        self,
-        proxy: str
-    ) -> bool:
-
+    def is_webproxy(self, proxy: str) -> bool:
         return is_webproxy_string(proxy)
 
-    def normalize_webproxy(
-        self,
-        proxy: str
-    ) -> str:
-
+    def normalize_webproxy(self, proxy: str) -> str:
         if not proxy:
             return proxy
 
         proxy = proxy.strip()
-
-        proxy = proxy.rstrip(
-            ".,;)]}>\"'،؛"
-        )
+        proxy = proxy.rstrip(".,;)]}>\"'،؛")
 
         proxy = (
             proxy
@@ -656,36 +592,25 @@ class MTProtoSocksExtractor:
 
         return proxy
 
-    def validate_ipv4(
-        self,
-        value: str
-    ) -> bool:
+    def validate_ipv4(self, value: str) -> bool:
         try:
             ipaddress.IPv4Address(value)
             return True
+
         except ValueError:
             return False
 
-    def validate_port(
-        self,
-        value: str
-    ) -> bool:
+    def validate_port(self, value: str) -> bool:
         try:
             port = int(value)
             return 1 <= port <= 65535
+
         except (TypeError, ValueError):
             return False
 
-    def normalize_proxy(
-        self,
-        proxy: str
-    ) -> str:
-
+    def normalize_proxy(self, proxy: str) -> str:
         proxy = proxy.strip()
-
-        proxy = proxy.rstrip(
-            ".,;)]}>\"'،؛"
-        )
+        proxy = proxy.rstrip(".,;)]}>\"'،؛")
 
         proxy = (
             proxy
@@ -698,82 +623,42 @@ class MTProtoSocksExtractor:
 
         lower = proxy.lower()
 
-        if lower.startswith(
-            "http://t.me/proxy?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "https://t.me/proxy?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "http://t.me/socks?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "https://t.me/socks?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "tg://proxy?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "tg://socks?"
-        ):
-            return proxy
-
-        if lower.startswith(
+        supported_prefixes = (
+            "http://t.me/proxy?",
+            "https://t.me/proxy?",
+            "http://t.me/socks?",
+            "https://t.me/socks?",
+            "tg://proxy?",
+            "tg://socks?",
             "mtproto://"
-        ):
+        )
+
+        if lower.startswith(supported_prefixes):
             return proxy
 
-        if lower.startswith(
-            "socks5://"
-        ):
-
+        if lower.startswith("socks5://"):
             try:
-                parsed = urlparse(
-                    proxy
-                )
+                parsed = urlparse(proxy)
 
-                if (
-                    not parsed.hostname
-                    or not parsed.port
-                ):
+                if not parsed.hostname or not parsed.port:
                     return proxy
 
                 server = parsed.hostname
                 port = parsed.port
 
-                if not self.validate_port(
-                    str(port)
-                ):
+                if not self.validate_port(str(port)):
                     return proxy
 
                 params = [
-                    (
-                        "server",
-                        server
-                    ),
-                    (
-                        "port",
-                        str(port)
-                    )
+                    ("server", server),
+                    ("port", str(port))
                 ]
 
                 if parsed.username:
                     params.append(
                         (
                             "user",
-                            unquote(
-                                parsed.username
-                            )
+                            unquote(parsed.username)
                         )
                     )
 
@@ -781,18 +666,11 @@ class MTProtoSocksExtractor:
                     params.append(
                         (
                             "pass",
-                            unquote(
-                                parsed.password
-                            )
+                            unquote(parsed.password)
                         )
                     )
 
-                return (
-                    "tg://socks?"
-                    + urlencode(
-                        params
-                    )
-                )
+                return "tg://socks?" + urlencode(params)
 
             except Exception:
                 return proxy
@@ -857,21 +735,14 @@ class MTProtoSocksExtractor:
         )
 
         if before is not None:
-            separator = (
-                "&"
-                if "?" in telegram_url
-                else "?"
-            )
+            separator = "&" if "?" in telegram_url else "?"
 
             telegram_url = (
                 f"{telegram_url}"
                 f"{separator}before={before}"
             )
 
-        for attempt in range(
-            REQUEST_RETRIES + 1
-        ):
-
+        for attempt in range(REQUEST_RETRIES + 1):
             try:
                 response = self.session.get(
                     telegram_url,
@@ -882,21 +753,12 @@ class MTProtoSocksExtractor:
                     return response.text
 
                 if response.status_code == 429:
-                    retry_after = (
-                        response.headers.get(
-                            "Retry-After"
-                        )
-                    )
+                    retry_after = response.headers.get("Retry-After")
 
                     try:
-                        delay = min(
-                            int(retry_after),
-                            30
-                        )
-                    except (
-                        TypeError,
-                        ValueError
-                    ):
+                        delay = min(int(retry_after), 30)
+
+                    except (TypeError, ValueError):
                         delay = 5
 
                     if attempt < REQUEST_RETRIES:
@@ -904,38 +766,30 @@ class MTProtoSocksExtractor:
                         continue
 
                 logger.warning(
-                    f"Channel request failed: "
-                    f"{url} "
-                    f"[{response.status_code}]"
+                    "Channel request failed: %s [%s]",
+                    url,
+                    response.status_code
                 )
 
                 return None
 
             except requests.RequestException as e:
-
                 if attempt >= REQUEST_RETRIES:
                     logger.warning(
-                        f"Channel request error: "
-                        f"{url} - {e}"
+                        "Channel request error: %s - %s",
+                        url,
+                        e
                     )
 
                     return None
 
-                time.sleep(
-                    1.5 * (attempt + 1)
-                )
+                time.sleep(1.5 * (attempt + 1))
 
         return None
 
-    def extract_proxies_from_channel(
-        self,
-        url: str
-    ) -> List[str]:
-
+    def extract_proxies_from_channel(self, url: str) -> List[str]:
         if self.should_skip_channel(url):
-            logger.info(
-                f"Skipping dead channel: {url}"
-            )
+            logger.info("Skipping dead channel: %s", url)
             return []
 
         result = []
@@ -952,14 +806,9 @@ class MTProtoSocksExtractor:
 
         before = None
         previous_oldest_id = None
-
         stop_scanning = False
 
-        for page_number in range(
-            1,
-            MAX_PAGES_PER_CHANNEL + 1
-        ):
-
+        for page_number in range(1, MAX_PAGES_PER_CHANNEL + 1):
             if stop_scanning:
                 break
 
@@ -970,9 +819,7 @@ class MTProtoSocksExtractor:
 
             if not html:
                 if page_number == 1:
-                    self.update_dead_cache(
-                        url
-                    )
+                    self.update_dead_cache(url)
                     return []
 
                 break
@@ -998,61 +845,42 @@ class MTProtoSocksExtractor:
 
                 if not messages:
                     logger.warning(
-                        f"{url} -> no Telegram "
-                        f"messages found on page "
-                        f"{page_number}"
+                        "%s -> no Telegram messages found on page %s",
+                        url,
+                        page_number
                     )
 
                     if page_number == 1:
-                        self.update_dead_cache(
-                            url
-                        )
+                        self.update_dead_cache(url)
 
                     break
 
-                total_messages += len(
-                    messages
-                )
-
+                total_messages += len(messages)
                 page_oldest_id = None
 
                 for message in messages:
-
                     if (
                         MAX_MESSAGES_PER_CHANNEL > 0
-                        and scanned_messages
-                        >= MAX_MESSAGES_PER_CHANNEL
+                        and scanned_messages >= MAX_MESSAGES_PER_CHANNEL
                     ):
                         stop_scanning = True
                         break
 
-                    message_id = message.get(
-                        "data-post",
-                        ""
-                    )
+                    message_id = message.get("data-post", "")
 
                     if message_id:
                         try:
                             message_number = int(
-                                message_id.rsplit(
-                                    "/",
-                                    1
-                                )[-1]
+                                message_id.rsplit("/", 1)[-1]
                             )
 
                             if (
                                 page_oldest_id is None
-                                or message_number
-                                < page_oldest_id
+                                or message_number < page_oldest_id
                             ):
-                                page_oldest_id = (
-                                    message_number
-                                )
+                                page_oldest_id = message_number
 
-                        except (
-                            ValueError,
-                            AttributeError
-                        ):
+                        except (ValueError, AttributeError):
                             pass
 
                     text_nodes = message.find_all(
@@ -1061,10 +889,7 @@ class MTProtoSocksExtractor:
                     )
 
                     message_text = " ".join(
-                        node.get_text(
-                            " ",
-                            strip=True
-                        )
+                        node.get_text(" ", strip=True)
                         for node in text_nodes
                     ).strip()
 
@@ -1078,55 +903,39 @@ class MTProtoSocksExtractor:
 
                     sanitized_text = message_text
 
-                    for wp in found_webproxy_from_text:
-                        sanitized_text = (
-                            sanitized_text.replace(
-                                wp,
-                                " "
-                            )
+                    for webproxy in found_webproxy_from_text:
+                        sanitized_text = sanitized_text.replace(
+                            webproxy,
+                            " "
                         )
 
-                    found_from_text = (
-                        self.extract_from_text(
-                            sanitized_text
-                        )
+                    found_from_text = self.extract_from_text(
+                        sanitized_text
                     )
 
-                    text_proxies += len(
-                        found_from_text
+                    text_proxies += (
+                        len(found_from_text)
+                        + len(found_webproxy_from_text)
                     )
 
-                    text_proxies += len(
-                        found_webproxy_from_text
-                    )
-
-                    button_proxies_before = (
-                        len(result)
-                    )
+                    button_proxies_before = len(result)
 
                     for found_proxy in found_webproxy_from_text:
-
-                        normalized = (
-                            self.normalize_webproxy(
-                                found_proxy
-                            )
+                        normalized = self.normalize_webproxy(
+                            found_proxy
                         )
 
                         if not normalized:
                             continue
 
-                        if not self.is_webproxy(
-                            normalized
-                        ):
+                        if not self.is_webproxy(normalized):
                             continue
 
                         if normalized in seen:
                             duplicate_proxies += 1
                             continue
 
-                        if self.is_proxy_already_sent(
-                            normalized
-                        ):
+                        if self.is_proxy_already_sent(normalized):
                             already_sent += 1
                             continue
 
@@ -1134,33 +943,24 @@ class MTProtoSocksExtractor:
                         result.append(normalized)
 
                     for found_proxy in found_from_text:
-
-                        if self.is_webproxy(
-                            found_proxy
-                        ):
+                        if self.is_webproxy(found_proxy):
                             continue
 
-                        normalized = (
-                            self.normalize_proxy(
-                                found_proxy
-                            )
+                        normalized = self.normalize_proxy(
+                            found_proxy
                         )
 
                         if not normalized:
                             continue
 
-                        if self.is_webproxy(
-                            normalized
-                        ):
+                        if self.is_webproxy(normalized):
                             continue
 
                         if normalized in seen:
                             duplicate_proxies += 1
                             continue
 
-                        if self.is_proxy_already_sent(
-                            normalized
-                        ):
+                        if self.is_proxy_already_sent(normalized):
                             already_sent += 1
                             continue
 
@@ -1173,51 +973,29 @@ class MTProtoSocksExtractor:
                     )
 
                     for btn in buttons:
-
-                        href = btn.get(
-                            "href",
-                            ""
-                        ).strip()
+                        href = btn.get("href", "").strip()
 
                         if not href:
                             continue
 
                         href = (
                             href
-                            .replace(
-                                "&amp;",
-                                "&"
-                            )
-                            .replace(
-                                "&#x26;",
-                                "&"
-                            )
+                            .replace("&amp;", "&")
+                            .replace("&#x26;", "&")
                         )
 
-                        href_lower = (
-                            href.lower()
-                        )
+                        href_lower = href.lower()
 
-                        if "joinchat" in href_lower:
-                            continue
-
-                        if "/+" in href:
+                        if "joinchat" in href_lower or "/+" in href:
                             continue
 
                         if self.is_webproxy_url(href):
-
-                            normalized = (
-                                self.normalize_webproxy(
-                                    href
-                                )
-                            )
+                            normalized = self.normalize_webproxy(href)
 
                             if not normalized:
                                 continue
 
-                            if not self.is_webproxy(
-                                normalized
-                            ):
+                            if not self.is_webproxy(normalized):
                                 continue
 
                             button_proxies += 1
@@ -1226,9 +1004,7 @@ class MTProtoSocksExtractor:
                                 duplicate_proxies += 1
                                 continue
 
-                            if self.is_proxy_already_sent(
-                                normalized
-                            ):
+                            if self.is_proxy_already_sent(normalized):
                                 already_sent += 1
                                 continue
 
@@ -1237,48 +1013,26 @@ class MTProtoSocksExtractor:
 
                             continue
 
-                        valid = (
-                            href_lower.startswith(
-                                "tg://proxy?"
-                            )
-                            or href_lower.startswith(
-                                "tg://socks?"
-                            )
-                            or href_lower.startswith(
-                                "https://t.me/proxy?"
-                            )
-                            or href_lower.startswith(
-                                "https://t.me/socks?"
-                            )
-                            or href_lower.startswith(
-                                "http://t.me/proxy?"
-                            )
-                            or href_lower.startswith(
-                                "http://t.me/socks?"
-                            )
-                            or href_lower.startswith(
-                                "mtproto://"
-                            )
-                            or href_lower.startswith(
-                                "socks5://"
-                            )
-                        )
+                        valid = href_lower.startswith((
+                            "tg://proxy?",
+                            "tg://socks?",
+                            "https://t.me/proxy?",
+                            "https://t.me/socks?",
+                            "http://t.me/proxy?",
+                            "http://t.me/socks?",
+                            "mtproto://",
+                            "socks5://"
+                        ))
 
                         if not valid:
                             continue
 
-                        normalized = (
-                            self.normalize_proxy(
-                                href
-                            )
-                        )
+                        normalized = self.normalize_proxy(href)
 
                         if not normalized:
                             continue
 
-                        if self.is_webproxy(
-                            normalized
-                        ):
+                        if self.is_webproxy(normalized):
                             continue
 
                         button_proxies += 1
@@ -1287,9 +1041,7 @@ class MTProtoSocksExtractor:
                             duplicate_proxies += 1
                             continue
 
-                        if self.is_proxy_already_sent(
-                            normalized
-                        ):
+                        if self.is_proxy_already_sent(normalized):
                             already_sent += 1
                             continue
 
@@ -1299,13 +1051,8 @@ class MTProtoSocksExtractor:
                     if (
                         not found_from_text
                         and not found_webproxy_from_text
-                        and (
-                            len(result)
-                            == button_proxies_before
-                        )
-                        and self.has_ad_keywords(
-                            message_text
-                        )
+                        and len(result) == button_proxies_before
+                        and self.has_ad_keywords(message_text)
                     ):
                         ad_messages += 1
 
@@ -1317,14 +1064,11 @@ class MTProtoSocksExtractor:
 
                 if (
                     previous_oldest_id is not None
-                    and page_oldest_id
-                    >= previous_oldest_id
+                    and page_oldest_id >= previous_oldest_id
                 ):
                     break
 
-                previous_oldest_id = (
-                    page_oldest_id
-                )
+                previous_oldest_id = page_oldest_id
 
                 if len(result) >= (
                     MAX_MESSAGES_PER_CHANNEL
@@ -1333,15 +1077,16 @@ class MTProtoSocksExtractor:
                     break
 
                 before = page_oldest_id
-
                 time.sleep(0.3)
 
             except Exception as e:
                 logger.error(
-                    f"Extraction failed for "
-                    f"{url} on page "
-                    f"{page_number}: {e}"
+                    "Extraction failed for %s on page %s: %s",
+                    url,
+                    page_number,
+                    e
                 )
+
                 break
 
         if pages_loaded == 0:
@@ -1352,161 +1097,125 @@ class MTProtoSocksExtractor:
         self.dead_cache.discard(url)
 
         logger.info(
-            f"{url} -> "
-            f"pages={pages_loaded}, "
-            f"messages={total_messages}, "
-            f"scanned={scanned_messages}, "
-            f"text={text_proxies}, "
-            f"buttons={button_proxies}, "
-            f"duplicates={duplicate_proxies}, "
-            f"already_sent={already_sent}, "
-            f"ads={ad_messages}, "
-            f"new={len(result)}"
+            "%s -> pages=%s, messages=%s, scanned=%s, "
+            "text=%s, buttons=%s, duplicates=%s, "
+            "already_sent=%s, ads=%s, new=%s",
+            url,
+            pages_loaded,
+            total_messages,
+            scanned_messages,
+            text_proxies,
+            button_proxies,
+            duplicate_proxies,
+            already_sent,
+            ad_messages,
+            len(result)
         )
 
         return result
 
-    def classify_proxy(
-        self,
-        proxy: str
-    ) -> Optional[str]:
-
+    def classify_proxy(self, proxy: str) -> Optional[str]:
         if self.is_webproxy(proxy):
             return "WEB Proxy"
 
         proxy_lower = proxy.lower()
 
-        if (
-            proxy_lower.startswith(
-                "tg://proxy?"
-            )
-            or proxy_lower.startswith(
-                "https://t.me/proxy?"
-            )
-            or proxy_lower.startswith(
-                "http://t.me/proxy?"
-            )
-            or proxy_lower.startswith(
-                "mtproto://"
-            )
-        ):
+        if proxy_lower.startswith((
+            "tg://proxy?",
+            "https://t.me/proxy?",
+            "http://t.me/proxy?",
+            "mtproto://"
+        )):
             return "MTProto"
 
-        if (
-            proxy_lower.startswith(
-                "tg://socks?"
-            )
-            or proxy_lower.startswith(
-                "https://t.me/socks?"
-            )
-            or proxy_lower.startswith(
-                "http://t.me/socks?"
-            )
-            or proxy_lower.startswith(
-                "socks5://"
-            )
-        ):
+        if proxy_lower.startswith((
+            "tg://socks?",
+            "https://t.me/socks?",
+            "http://t.me/socks?",
+            "socks5://"
+        )):
             return "SOCKS5"
 
         return None
 
-    def collect_all_proxies(
-        self
-    ) -> List[Tuple[str, str]]:
-
+    def collect_all_proxies(self) -> List[Tuple[str, str]]:
         all_proxies = []
         seen = set()
         unknown_rejected = 0
 
         logger.info(
-            f"Starting collection from "
-            f"{len(CHANNELS)} channels"
+            "Starting collection from %s channels",
+            len(CHANNELS)
         )
 
-        for channel_index, channel in enumerate(
-            CHANNELS,
-            start=1
-        ):
-
+        for channel_index, channel in enumerate(CHANNELS, start=1):
             logger.info(
-                f"Processing channel "
-                f"{channel_index}/"
-                f"{len(CHANNELS)}: "
-                f"{channel}"
+                "Processing channel %s/%s: %s",
+                channel_index,
+                len(CHANNELS),
+                channel
             )
 
-            proxies = (
-                self.extract_proxies_from_channel(
-                    channel
-                )
-            )
-
+            proxies = self.extract_proxies_from_channel(channel)
             channel_new = 0
 
             for proxy in proxies:
-
                 if proxy in seen:
                     continue
 
-                proxy_type = (
-                    self.classify_proxy(
-                        proxy
-                    )
-                )
+                proxy_type = self.classify_proxy(proxy)
 
                 if proxy_type is None:
                     unknown_rejected += 1
+
                     logger.warning(
-                        f"Rejected unknown proxy type: "
-                        f"{proxy[:80]}"
+                        "Rejected unknown proxy type: %s",
+                        proxy[:80]
                     )
+
                     continue
 
                 seen.add(proxy)
 
                 all_proxies.append(
-                    (
-                        proxy,
-                        proxy_type
-                    )
+                    (proxy, proxy_type)
                 )
 
                 channel_new += 1
 
             logger.info(
-                f"Channel completed: "
-                f"{channel} -> "
-                f"{channel_new} new unique proxies"
+                "Channel completed: %s -> %s new unique proxies",
+                channel,
+                channel_new
             )
 
         mtproto_count = sum(
             1
-            for _, proxy_type
-            in all_proxies
+            for _, proxy_type in all_proxies
             if proxy_type == "MTProto"
         )
 
         socks_count = sum(
             1
-            for _, proxy_type
-            in all_proxies
+            for _, proxy_type in all_proxies
             if proxy_type == "SOCKS5"
         )
 
         webproxy_count = sum(
             1
-            for _, proxy_type
-            in all_proxies
+            for _, proxy_type in all_proxies
             if proxy_type == "WEB Proxy"
         )
 
         logger.info(
-            f"Total new proxies collected: "
-            f"{len(all_proxies)} | "
-            f"MTProto: {mtproto_count} | "
-            f"SOCKS5: {socks_count} | "
-            f"WEB Proxy: {webproxy_count} | "
-            f"Rejected unknown: {unknown_rejected}"
+            "Total new proxies collected: %s | "
+            "MTProto: %s | SOCKS5: %s | "
+            "WEB Proxy: %s | Rejected unknown: %s",
+            len(all_proxies),
+            mtproto_count,
+            socks_count,
+            webproxy_count,
+            unknown_rejected
         )
 
         return all_proxies
@@ -1514,24 +1223,12 @@ class MTProtoSocksExtractor:
 
 class TelegramSender:
 
-    def __init__(
-        self,
-        token: str,
-        chat_id: int
-    ):
+    def __init__(self, token: str, chat_id: int):
         self.token = token
         self.chat_id = chat_id
+        self.api = f"https://api.telegram.org/bot{token}"
 
-        self.api = (
-            f"https://api.telegram.org/bot{token}"
-        )
-
-    def _request(
-        self,
-        method: str,
-        data: dict
-    ) -> Optional[dict]:
-
+    def _request(self, method: str, data: dict) -> Optional[dict]:
         try:
             response = requests.post(
                 f"{self.api}/{method}",
@@ -1548,14 +1245,12 @@ class TelegramSender:
                     "description": response.text
                 }
 
-            if (
-                not response.ok
-                or not result.get("ok")
-            ):
+            if not response.ok or not result.get("ok"):
                 logger.error(
-                    f"Telegram {method} failed: "
-                    f"HTTP {response.status_code} - "
-                    f"{result.get('description', 'Unknown error')}"
+                    "Telegram %s failed: HTTP %s - %s",
+                    method,
+                    response.status_code,
+                    result.get("description", "Unknown error")
                 )
 
                 return result
@@ -1563,17 +1258,15 @@ class TelegramSender:
             return result
 
         except requests.RequestException as e:
-
             logger.error(
-                f"Telegram {method} request error: {e}"
+                "Telegram %s request error: %s",
+                method,
+                e
             )
 
             return None
 
-    def send_sticker(
-        self
-    ) -> Optional[int]:
-
+    def send_sticker(self) -> Optional[int]:
         result = self._request(
             "sendSticker",
             {
@@ -1583,22 +1276,16 @@ class TelegramSender:
         )
 
         if result and result.get("ok"):
-
-            message_id = (
-                result["result"]["message_id"]
-            )
+            message_id = result["result"]["message_id"]
 
             logger.info(
-                f"Logo sticker sent successfully: "
-                f"{message_id}"
+                "Logo sticker sent successfully: %s",
+                message_id
             )
 
             return message_id
 
-        logger.warning(
-            "Failed to send logo sticker."
-        )
-
+        logger.warning("Failed to send logo sticker.")
         return None
 
     def send_message(
@@ -1615,7 +1302,6 @@ class TelegramSender:
         }
 
         if reply_markup:
-
             data["reply_markup"] = json.dumps(
                 reply_markup,
                 ensure_ascii=False
@@ -1627,10 +1313,7 @@ class TelegramSender:
         )
 
         if result and result.get("ok"):
-
-            return (
-                result["result"]["message_id"]
-            )
+            return result["result"]["message_id"]
 
         return None
 
@@ -1639,39 +1322,29 @@ class TelegramSender:
         proxies: List[Tuple[str, str]]
     ) -> Optional[dict]:
 
+        styles = {
+            "MTProto": "success",
+            "SOCKS5": "primary",
+            "WEB Proxy": "danger"
+        }
+
         keyboard = []
-        row = []
 
-        for proxy, proxy_type in proxies:
+        for proxy_type, style in styles.items():
+            buttons = [
+                {
+                    "text": proxy_type,
+                    "url": proxy,
+                    "style": style
+                }
+                for proxy, current_type in proxies
+                if current_type == proxy_type
+            ]
 
-            if proxy_type == "WEB Proxy":
-
-                row.append({
-                    "text": "WEB Proxy",
-                    "url": proxy
-                })
-
-            elif proxy_type == "MTProto":
-
-                row.append({
-                    "text": "MTProto",
-                    "url": proxy
-                })
-
-            elif proxy_type == "SOCKS5":
-
-                row.append({
-                    "text": "SOCKS5",
-                    "url": proxy
-                })
-
-            if len(row) == 4:
-
-                keyboard.append(row)
-                row = []
-
-        if row:
-            keyboard.append(row)
+            for index in range(0, len(buttons), 4):
+                keyboard.append(
+                    buttons[index:index + 4]
+                )
 
         if not keyboard:
             return None
@@ -1706,15 +1379,8 @@ class TelegramSender:
         if not proxies:
             return None
 
-        text = self.create_caption(
-            proxies
-        )
-
-        keyboard = (
-            self.create_proxy_keyboard(
-                proxies
-            )
-        )
+        text = self.create_caption(proxies)
+        keyboard = self.create_proxy_keyboard(proxies)
 
         return self.send_message(
             text,
@@ -1725,14 +1391,11 @@ class TelegramSender:
 class ProxyScheduler:
 
     def __init__(self):
-
         init_db()
         clean_old_proxies()
         clean_dead_cache()
 
-        self.ext = (
-            MTProtoSocksExtractor()
-        )
+        self.ext = MTProtoSocksExtractor()
 
         self.sender = TelegramSender(
             BOT_TOKEN,
@@ -1740,34 +1403,22 @@ class ProxyScheduler:
         )
 
     async def run_once(self):
-
-        proxies = (
-            self.ext.collect_all_proxies()
-        )
+        proxies = self.ext.collect_all_proxies()
 
         if not proxies:
-
-            logger.info(
-                "No new proxies found."
-            )
-
+            logger.info("No new proxies found.")
             return
 
         sent_count = 0
 
         total_batches = (
-            (
-                len(proxies)
-                + MAX_PROXIES_PER_POST
-                - 1
-            )
-            //
-            MAX_PROXIES_PER_POST
-        )
+            len(proxies) + MAX_PROXIES_PER_POST - 1
+        ) // MAX_PROXIES_PER_POST
 
         logger.info(
-            f"Sending {len(proxies)} proxies "
-            f"in {total_batches} batches."
+            "Sending %s proxies in %s batches.",
+            len(proxies),
+            total_batches
         )
 
         for index in range(
@@ -1775,88 +1426,69 @@ class ProxyScheduler:
             len(proxies),
             MAX_PROXIES_PER_POST
         ):
-
             batch = proxies[
-                index:
-                index + MAX_PROXIES_PER_POST
+                index:index + MAX_PROXIES_PER_POST
             ]
 
             batch_number = (
-                index
-                // MAX_PROXIES_PER_POST
+                index // MAX_PROXIES_PER_POST
             ) + 1
 
             logger.info(
-                f"Sending batch "
-                f"{batch_number}/"
-                f"{total_batches} "
-                f"with {len(batch)} proxies."
+                "Sending batch %s/%s with %s proxies.",
+                batch_number,
+                total_batches,
+                len(batch)
             )
 
-            message_id = (
-                self.sender.send_proxies_batch(
-                    batch
-                )
-            )
+            message_id = self.sender.send_proxies_batch(batch)
 
             if message_id:
-
                 batch_proxies = [
                     proxy
-                    for proxy, _
-                    in batch
+                    for proxy, _ in batch
                 ]
 
-                mark_as_sent_batch(
-                    batch_proxies
-                )
+                mark_as_sent_batch(batch_proxies)
 
                 for proxy in batch_proxies:
-
                     self.ext.sent_hashes.add(
                         hashlib.md5(
-                            proxy.encode(
-                                "utf-8"
-                            )
+                            proxy.encode("utf-8")
                         ).hexdigest()
                     )
 
-                sent_count += len(
-                    batch_proxies
-                )
+                sent_count += len(batch_proxies)
 
                 logger.info(
-                    f"Batch {batch_number} "
-                    f"sent and committed successfully: "
-                    f"{message_id}"
+                    "Batch %s sent and committed successfully: %s",
+                    batch_number,
+                    message_id
                 )
 
             else:
-
                 logger.error(
-                    f"Batch {batch_number} failed."
+                    "Batch %s failed.",
+                    batch_number
                 )
 
             await asyncio.sleep(1)
 
         if sent_count > 0:
-
             self.sender.send_sticker()
 
             logger.info(
-                f"Run completed successfully. "
-                f"Sent: {sent_count} proxies."
+                "Run completed successfully. Sent: %s proxies.",
+                sent_count
             )
 
         else:
-
             logger.warning(
                 "No proxy batch was sent successfully."
             )
 
 
 def main():
-
     asyncio.run(
         ProxyScheduler().run_once()
     )

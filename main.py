@@ -42,7 +42,6 @@ CHANNELS = list(dict.fromkeys([
     "https://t.me/s/Proxy_mamlekat",
     "https://t.me/s/v2ryNG01",
     "https://t.me/s/rojproxy",
-    "https://t.me/s/FREE2CONFIG",
     "https://t.me/s/v2raycollectorgroup",
     "https://t.me/s/oneclickvpnkeys",
     "https://t.me/s/ShadowProxy66",

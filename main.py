@@ -9,7 +9,7 @@ import sqlite3
 import logging
 import ipaddress
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Tuple, Optional
 from urllib.parse import urlparse, urlencode, unquote
 
@@ -66,18 +66,18 @@ SOCKS_CRED = r"[^:\s]+"
 
 PROXY_PATTERNS = [
     rf"(mtproto://[^\s<>\"'()]+)",
-    rf"(https?://t\.me/proxy?[^\s<>\"'()]+)",
-    rf"(https?://t\.me/socks?[^\s<>\"'()]+)",
-    rf"(tg://proxy?[^\s<>\"'()]+)",
-    rf"(tg://socks?[^\s<>\"'()]+)",
+    rf"(https?://t\.me/proxy\?[^\s<>\"'()]+)",
+    rf"(https?://t\.me/socks\?[^\s<>\"'()]+)",
+    rf"(tg://proxy\?[^\s<>\"'()]+)",
+    rf"(tg://socks\?[^\s<>\"'()]+)",
     rf"(socks5://[^\s<>\"'()]+)",
     rf"({IPV4_FULL}:\d{{1,5}}:{MT_SECRET})",
     rf"({IPV4_FULL}:\d{{1,5}}:{SOCKS_CRED}:{SOCKS_CRED})"
 ]
 
 WEBPROXY_PATTERNS = [
-    rf"(https?://(?:t|telegram)\.me/webproxy?[^\s<>\"'()]+)",
-    rf"(tg://webproxy?[^\s<>\"'()]+)"
+    rf"(https?://(?:t|telegram)\.me/webproxy\?[^\s<>\"'()]+)",
+    rf"(tg://webproxy\?[^\s<>\"'()]+)"
 ]
 
 AD_KEYWORDS = [
@@ -101,7 +101,7 @@ AD_KEYWORDS = [
 ]
 
 MAX_PROXIES_PER_POST = 20
-MAX_MESSAGES_PER_CHANNEL = 50
+MAX_MESSAGES_PER_CHANNEL = 20
 MAX_PAGES_PER_CHANNEL = 5
 
 KEEP_HOURS = 24
@@ -127,11 +127,58 @@ WEBPROXY_PREFIXES = (
 )
 
 
+def get_scan_date():
+    return datetime.now(timezone.utc).date()
+
+
+def parse_telegram_message_date(message):
+    time_tag = message.find(
+        "time",
+        attrs={"datetime": True}
+    )
+
+    if time_tag is None:
+        return None
+
+    date_value = time_tag.get(
+        "datetime",
+        ""
+    ).strip()
+
+    if not date_value:
+        return None
+
+    try:
+        message_datetime = datetime.fromisoformat(
+            date_value.replace(
+                "Z",
+                "+00:00"
+            )
+        )
+
+        if message_datetime.tzinfo is None:
+            message_datetime = message_datetime.replace(
+                tzinfo=timezone.utc
+            )
+
+        return message_datetime.astimezone(
+            timezone.utc
+        ).date()
+
+    except (
+        ValueError,
+        TypeError
+    ):
+        return None
+
+
 def is_webproxy_string(value: str) -> bool:
     if not value:
         return False
 
-    return value.lower().startswith(WEBPROXY_PREFIXES)
+    return value.lower().startswith(
+        WEBPROXY_PREFIXES
+    )
 
 
 def get_db():
@@ -139,8 +186,15 @@ def get_db():
         DB_PATH,
         timeout=30
     )
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=30000")
+
+    conn.execute(
+        "PRAGMA journal_mode=WAL"
+    )
+
+    conn.execute(
+        "PRAGMA busy_timeout=30000"
+    )
+
     return conn
 
 
@@ -467,6 +521,13 @@ class MTProtoSocksExtractor:
 
         self.dead_cache = (
             get_dead_cache()
+        )
+
+        self.scan_date = get_scan_date()
+
+        logger.info(
+            f"Daily extraction boundary: "
+            f"{self.scan_date} UTC"
         )
 
     def should_skip_channel(
@@ -1046,6 +1107,33 @@ class MTProtoSocksExtractor:
                             AttributeError
                         ):
                             pass
+
+                    message_date = (
+                        parse_telegram_message_date(
+                            message
+                        )
+                    )
+
+                    if message_date is None:
+                        logger.debug(
+                            f"Skipping message without valid date: "
+                            f"{url}"
+                        )
+                        continue
+
+                    if message_date < self.scan_date:
+                        logger.info(
+                            f"Daily boundary reached: "
+                            f"{url} | "
+                            f"message_date={message_date} | "
+                            f"scan_date={self.scan_date}"
+                        )
+
+                        stop_scanning = True
+                        break
+
+                    if message_date > self.scan_date:
+                        continue
 
                     text_nodes = message.find_all(
                         "div",
@@ -1651,8 +1739,14 @@ class TelegramSender:
                 if p_type == proxy_type
             ]
 
-            for i in range(0, len(buttons), 4):
-                keyboard.append(buttons[i:i + 4])
+            for i in range(
+                0,
+                len(buttons),
+                4
+            ):
+                keyboard.append(
+                    buttons[i:i + 4]
+                )
 
         if not keyboard:
             return None

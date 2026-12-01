@@ -37,6 +37,7 @@ if not BOT_TOKEN:
 
 CHANNELS = list(dict.fromkeys([
     "https://t.me/s/Config_HATunnel",
+    "https://t.me/s/iran_proxi",
     "https://t.me/s/Proxy_Wolverine",
     "https://t.me/s/surfboardv2ray",
     "https://t.me/s/Proxy_mamlekat",

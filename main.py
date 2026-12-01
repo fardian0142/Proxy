@@ -37,6 +37,7 @@ if not BOT_TOKEN:
 
 CHANNELS = list(dict.fromkeys([
     "https://t.me/s/Config_HATunnel",
+    "https://t.me/s/mizanproxy",
     "https://t.me/s/iran_proxi",
     "https://t.me/s/Proxy_Wolverine",
     "https://t.me/s/surfboardv2ray",
@@ -101,7 +102,7 @@ AD_KEYWORDS = [
 ]
 
 MAX_PROXIES_PER_POST = 20
-MAX_MESSAGES_PER_CHANNEL = 20
+MAX_MESSAGES_PER_CHANNEL = 50
 MAX_PAGES_PER_CHANNEL = 5
 
 KEEP_HOURS = 24

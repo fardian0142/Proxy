@@ -819,8 +819,17 @@ class SiteProxyExtractor:
         for attempt in range(REQUEST_RETRIES + 1):
             try:
                 response = self.session.get(url, timeout=REQUEST_TIMEOUT)
+
+                logger.debug(
+                    f"Fetch {url} -> "
+                    f"status={response.status_code}, "
+                    f"length={len(response.text) if response.text else 0}, "
+                    f"ctype={response.headers.get('Content-Type', 'unknown')}"
+                )
+
                 if response.status_code == 200:
                     return response.text
+
                 if response.status_code == 429 or response.status_code >= 500:
                     retry_after = response.headers.get("Retry-After")
                     try:
@@ -830,8 +839,10 @@ class SiteProxyExtractor:
                     if attempt < REQUEST_RETRIES:
                         time.sleep(delay)
                         continue
+
                 logger.warning(f"Site request failed: {url} [{response.status_code}]")
                 return None
+
             except requests.RequestException as e:
                 if attempt >= REQUEST_RETRIES:
                     logger.warning(f"Site request error: {url} - {e}")
@@ -883,11 +894,16 @@ class SiteProxyExtractor:
         seen = set()
         valid_types = {"HTTP", "HTTPS", "SOCKS4", "SOCKS5"}
 
-        for line in html_text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
+        lines = [line.strip() for line in html_text.splitlines() if line.strip()]
 
+        logger.debug(
+            f"proxyscrape response -> "
+            f"length={len(html_text)}, "
+            f"lines={len(lines)}, "
+            f"sample={lines[0][:120] if lines else 'EMPTY'}"
+        )
+
+        for line in lines:
             match = re.fullmatch(r"(?i)(socks4|socks5|http|https)://(\d+\.\d+\.\d+\.\d+):(\d+)", line)
             if not match:
                 match = re.fullmatch(r"(?i)(socks4|socks5|http|https)://.*?@?(\d+\.\d+\.\d+\.\d+):(\d+)", line)
@@ -994,14 +1010,26 @@ class SiteProxyExtractor:
 
             return None, -1
 
-        for table in soup.find_all("table"):
+        tables = soup.find_all("table")
+        logger.debug(f"parse_general_html -> tables_found={len(tables)}")
+
+        for table_index, table in enumerate(tables):
             rows = table.find_all("tr")
             if not rows:
                 continue
 
             indexes, header_row_index = find_header_indexes(rows)
+
             if indexes is None:
+                logger.debug(f"parse_general_html table#{table_index} -> header not matched")
                 continue
+
+            logger.debug(
+                f"parse_general_html table#{table_index} -> "
+                f"indexes=ip:{indexes['ip']},port:{indexes['port']},"
+                f"proto:{indexes['protocol']},country:{indexes['country']} "
+                f"header_row={header_row_index} total_rows={len(rows)}"
+            )
 
             for row in rows[header_row_index + 1:]:
                 cells = row.find_all(["td", "th"], recursive=False)
@@ -1020,6 +1048,9 @@ class SiteProxyExtractor:
                     country_text = cells[country_idx].get_text(" ", strip=True)
 
                     if not self.is_iran(country_text):
+                        logger.debug(
+                            f"Rejected non-Iran row: country='{country_text}'"
+                        )
                         continue
 
                 if ip_idx >= len(cells) or port_idx >= len(cells):
@@ -1054,6 +1085,11 @@ class SiteProxyExtractor:
 
         if not proxies:
             text_content = soup.get_text(" ", strip=True)
+
+            logger.debug(
+                f"parse_general_html fallback -> configured={configured_type} "
+                f"text_len={len(text_content)}"
+            )
 
             if configured_type:
                 matches = re.finditer(
@@ -1093,6 +1129,10 @@ class SiteProxyExtractor:
             html_text = self.fetch_page(current_url)
 
             if not html_text:
+                logger.info(
+                    f"Site fetch failed: {current_url} "
+                    f"(page={pages_processed + 1})"
+                )
                 if pages_processed == 0:
                     failure_count = record_channel_failure(url)
                     if failure_count >= DEAD_FAILURE_THRESHOLD:
@@ -1109,6 +1149,11 @@ class SiteProxyExtractor:
                     proxies = self.parse_proxyscrape_api(html_text)
                 else:
                     proxies = self.parse_general_html(html_text, default_type)
+
+                logger.debug(
+                    f"Parsed {current_url} -> "
+                    f"raw={len(proxies)} proxies"
+                )
 
                 for proxy in proxies:
                     if proxy not in seen:
@@ -1359,7 +1404,7 @@ class ProxyScheduler:
 
         text_groups = [
             (http_list, "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈", "HTTP"),
-            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈", "HTTPS"),
+            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾🆇🆈", "HTTPS"),
             (socks4_list, "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈", "SOCKS4")
         ]
 

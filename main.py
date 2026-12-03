@@ -181,6 +181,11 @@ def is_webproxy_string(value: str) -> bool:
     )
 
 
+def get_proxy_hash(proxy: str, proxy_type: str = "") -> str:
+    value = f"{proxy_type.upper()}|{proxy}" if proxy_type else proxy
+    return hashlib.md5(value.encode("utf-8")).hexdigest()
+
+
 def get_db():
     conn = sqlite3.connect(
         DB_PATH,
@@ -315,19 +320,18 @@ def mark_as_sent_batch(proxies):
 
     try:
         c = conn.cursor()
-
         now = datetime.now()
+        data = []
 
-        data = [
-            (
-                hashlib.md5(
-                    proxy.encode("utf-8")
-                ).hexdigest(),
-                proxy,
-                now
-            )
-            for proxy in proxies
-        ]
+        for item in proxies:
+            if isinstance(item, (tuple, list)) and len(item) == 2:
+                proxy, proxy_type = item
+                proxy_hash = get_proxy_hash(proxy, proxy_type)
+            else:
+                proxy = item
+                proxy_hash = get_proxy_hash(proxy)
+
+            data.append((proxy_hash, proxy, now))
 
         c.executemany(
             """
@@ -343,9 +347,7 @@ def mark_as_sent_batch(proxies):
     finally:
         conn.close()
 
-    logger.info(
-        f"Marked {len(proxies)} proxies as sent."
-    )
+    logger.info(f"Marked {len(data)} proxies as sent.")
 
 
 def get_dead_cache():
@@ -547,15 +549,18 @@ class MTProtoSocksExtractor:
         if failure_count >= DEAD_FAILURE_THRESHOLD:
             self.dead_cache.add(url)
 
-    def is_proxy_already_sent(
-        self,
-        proxy: str
-    ) -> bool:
-        proxy_hash = hashlib.md5(
-            proxy.encode("utf-8")
-        ).hexdigest()
+    def is_proxy_already_sent(self, proxy: str) -> bool:
+        proxy_type = self.classify_proxy(proxy)
 
-        return proxy_hash in self.sent_hashes
+        if proxy_type:
+            typed_hash = get_proxy_hash(proxy, proxy_type)
+
+            if typed_hash in self.sent_hashes:
+                return True
+
+        legacy_hash = get_proxy_hash(proxy)
+
+        return legacy_hash in self.sent_hashes
 
     def has_ad_keywords(
         self,
@@ -729,14 +734,11 @@ class MTProtoSocksExtractor:
         except (TypeError, ValueError):
             return False
 
-    def normalize_proxy(
-        self,
-        proxy: str
-    ) -> str:
+    def normalize_proxy(self, proxy: str) -> str:
+        if not proxy:
+            return ""
 
-        proxy = proxy.strip()
-
-        proxy = proxy.rstrip(
+        proxy = proxy.strip().rstrip(
             ".,;)]}>\"'،؛"
         )
 
@@ -747,7 +749,7 @@ class MTProtoSocksExtractor:
         )
 
         if self.is_webproxy(proxy):
-            return proxy
+            return self.normalize_webproxy(proxy)
 
         lower = proxy.lower()
 
@@ -756,6 +758,10 @@ class MTProtoSocksExtractor:
             "https://t.me/proxy?",
             "http://t.me/socks?",
             "https://t.me/socks?",
+            "http://telegram.me/proxy?",
+            "https://telegram.me/proxy?",
+            "http://telegram.me/socks?",
+            "https://telegram.me/socks?",
             "tg://proxy?",
             "tg://socks?",
             "mtproto://"
@@ -767,35 +773,34 @@ class MTProtoSocksExtractor:
                 parsed = urlparse(proxy)
 
                 if not parsed.hostname or parsed.port is None:
-                    return proxy
+                    return ""
 
                 server = parsed.hostname
-                port = parsed.port
-
-                if not self.validate_port(str(port)):
-                    return proxy
 
                 if not self.validate_ipv4(server):
-                    return proxy
+                    return ""
+
+                if not self.validate_port(str(parsed.port)):
+                    return ""
 
                 params = [
                     ("server", server),
-                    ("port", str(port))
+                    ("port", str(parsed.port))
                 ]
 
-                if parsed.username:
+                if parsed.username is not None:
                     params.append(("user", unquote(parsed.username)))
 
-                if parsed.password:
+                if parsed.password is not None:
                     params.append(("pass", unquote(parsed.password)))
 
                 return "tg://socks?" + urlencode(params)
 
             except (ValueError, TypeError):
-                return proxy
+                return ""
 
-        match = re.match(
-            rf"^({IPV4_FULL}):(\d{{1,5}}):([^:\s]+):([^:\s]+)$",
+        match = re.fullmatch(
+            rf"({IPV4_FULL}):(\d{{1,5}}):([^:\s]+):([^:\s]+)",
             proxy
         )
 
@@ -815,8 +820,10 @@ class MTProtoSocksExtractor:
                     "pass": password
                 })
 
-        match = re.match(
-            rf"^({IPV4_FULL}):(\d{{1,5}}):([A-Za-z0-9_\-+/=]{{16,}})$",
+            return ""
+
+        match = re.fullmatch(
+            rf"({IPV4_FULL}):(\d{{1,5}}):([A-Za-z0-9_\-+/=]{{16,}})",
             proxy
         )
 
@@ -834,6 +841,8 @@ class MTProtoSocksExtractor:
                     f"&secret={secret}"
                 )
 
+            return ""
+
         return proxy
 
     def fetch_page(
@@ -842,27 +851,13 @@ class MTProtoSocksExtractor:
         before: Optional[int] = None
     ) -> Optional[str]:
 
-        telegram_url = url.replace(
-            "t.me",
-            "telegram.me"
-        )
+        telegram_url = url.replace("t.me", "telegram.me")
 
         if before is not None:
-            separator = (
-                "&"
-                if "?" in telegram_url
-                else "?"
-            )
+            separator = "&" if "?" in telegram_url else "?"
+            telegram_url = f"{telegram_url}{separator}before={before}"
 
-            telegram_url = (
-                f"{telegram_url}"
-                f"{separator}before={before}"
-            )
-
-        for attempt in range(
-            REQUEST_RETRIES + 1
-        ):
-
+        for attempt in range(REQUEST_RETRIES + 1):
             try:
                 response = self.session.get(
                     telegram_url,
@@ -872,49 +867,33 @@ class MTProtoSocksExtractor:
                 if response.status_code == 200:
                     return response.text
 
-                if response.status_code == 429:
-                    retry_after = (
-                        response.headers.get(
-                            "Retry-After"
-                        )
-                    )
+                if response.status_code == 429 or response.status_code >= 500:
+                    retry_after = response.headers.get("Retry-After")
 
                     try:
-                        delay = min(
-                            int(retry_after),
-                            30
-                        )
-                    except (
-                        TypeError,
-                        ValueError
-                    ):
-                        delay = 5
+                        delay = min(max(int(retry_after), 1), 30)
+                    except (TypeError, ValueError):
+                        delay = min(3 * (attempt + 1), 15)
 
                     if attempt < REQUEST_RETRIES:
                         time.sleep(delay)
                         continue
 
                 logger.warning(
-                    f"Channel request failed: "
-                    f"{url} "
+                    f"Channel request failed: {url} "
                     f"[{response.status_code}]"
                 )
 
                 return None
 
             except requests.RequestException as e:
-
                 if attempt >= REQUEST_RETRIES:
                     logger.warning(
-                        f"Channel request error: "
-                        f"{url} - {e}"
+                        f"Channel request error: {url} - {e}"
                     )
-
                     return None
 
-                time.sleep(
-                    1.5 * (attempt + 1)
-                )
+                time.sleep(1.5 * (attempt + 1))
 
         return None
 
@@ -1559,23 +1538,25 @@ class SiteProxyExtractor:
 
     def is_proxy_already_sent(
         self,
-        proxy: str
+        proxy: str,
+        proxy_type: str
     ) -> bool:
-        proxy_hash = hashlib.md5(
-            proxy.encode("utf-8")
-        ).hexdigest()
 
-        return proxy_hash in self.sent_hashes
+        typed_hash = get_proxy_hash(
+            proxy,
+            proxy_type
+        )
 
-    def fetch_page(
-        self,
-        url: str
-    ) -> Optional[str]:
+        if typed_hash in self.sent_hashes:
+            return True
 
-        for attempt in range(
-            REQUEST_RETRIES + 1
-        ):
+        legacy_hash = get_proxy_hash(proxy)
 
+        return legacy_hash in self.sent_hashes
+
+    def fetch_page(self, url: str) -> Optional[str]:
+
+        for attempt in range(REQUEST_RETRIES + 1):
             try:
                 response = self.session.get(
                     url,
@@ -1585,27 +1566,33 @@ class SiteProxyExtractor:
                 if response.status_code == 200:
                     return response.text
 
+                if response.status_code == 429 or response.status_code >= 500:
+                    retry_after = response.headers.get("Retry-After")
+
+                    try:
+                        delay = min(max(int(retry_after), 1), 30)
+                    except (TypeError, ValueError):
+                        delay = min(3 * (attempt + 1), 15)
+
+                    if attempt < REQUEST_RETRIES:
+                        time.sleep(delay)
+                        continue
+
                 logger.warning(
-                    f"Site request failed: "
-                    f"{url} "
+                    f"Site request failed: {url} "
                     f"[{response.status_code}]"
                 )
 
                 return None
 
             except requests.RequestException as e:
-
                 if attempt >= REQUEST_RETRIES:
                     logger.warning(
-                        f"Site request error: "
-                        f"{url} - {e}"
+                        f"Site request error: {url} - {e}"
                     )
-
                     return None
 
-                time.sleep(
-                    1.5 * (attempt + 1)
-                )
+                time.sleep(1.5 * (attempt + 1))
 
         return None
 
@@ -1615,54 +1602,59 @@ class SiteProxyExtractor:
     ) -> List[Tuple[str, str]]:
 
         proxies = []
+        seen = set()
 
-        soup = BeautifulSoup(
-            html_text,
-            "html.parser"
-        )
+        soup = BeautifulSoup(html_text, "html.parser")
 
-        rows = soup.find_all(
-            "tr",
-            onmouseover=True
-        )
+        rows = soup.find_all("tr", onmouseover=True)
 
         for row in rows:
-
             tds = row.find_all("td")
 
             if len(tds) < 2:
                 continue
 
-            ip_port = tds[0].get_text(
-                strip=True
+            ip_port = tds[0].get_text(" ", strip=True)
+            p_type = tds[1].get_text(" ", strip=True).upper()
+
+            match = re.fullmatch(
+                rf"({IPV4_FULL}):(\d{{1,5}})",
+                ip_port
             )
 
-            p_type = tds[1].get_text(
-                strip=True
-            ).upper()
-
-            if not re.match(
-                rf"^{IPV4_FULL}:\d+$",
-                ip_port
-            ):
+            if not match:
                 continue
 
-            if "HTTPS" in p_type:
-                proxies.append(
-                    (ip_port, "HTTPS")
-                )
-            elif "HTTP" in p_type:
-                proxies.append(
-                    (ip_port, "HTTP")
-                )
-            elif "SOCKS5" in p_type:
-                proxies.append(
-                    (ip_port, "SOCKS5")
-                )
+            ip, port = match.groups()
+
+            try:
+                ipaddress.IPv4Address(ip)
+                port_number = int(port)
+            except (ValueError, TypeError):
+                continue
+
+            if not 1 <= port_number <= 65535:
+                continue
+
+            actual_type = None
+
+            if "SOCKS5" in p_type:
+                actual_type = "SOCKS5"
             elif "SOCKS4" in p_type:
-                proxies.append(
-                    (ip_port, "SOCKS4")
-                )
+                actual_type = "SOCKS4"
+            elif "HTTPS" in p_type:
+                actual_type = "HTTPS"
+            elif "HTTP" in p_type:
+                actual_type = "HTTP"
+
+            if not actual_type:
+                continue
+
+            key = (f"{ip}:{port_number}", actual_type)
+
+            if key not in seen:
+                seen.add(key)
+                proxies.append(key)
 
         return proxies
 
@@ -1673,78 +1665,138 @@ class SiteProxyExtractor:
     ) -> List[Tuple[str, str]]:
 
         proxies = []
+        seen = set()
 
-        soup = BeautifulSoup(
-            html_text,
-            "html.parser"
-        )
+        soup = BeautifulSoup(html_text, "html.parser")
+
+        valid_types = {"HTTP", "HTTPS", "SOCKS4", "SOCKS5"}
+        fallback_type = default_type.upper()
 
         for table in soup.find_all("table"):
-
             rows = table.find_all("tr")
 
+            headers = []
+
+            for header_row in table.find_all("tr")[:2]:
+                header_cells = header_row.find_all(["th", "td"])
+
+                if header_cells:
+                    headers = [
+                        cell.get_text(" ", strip=True).lower()
+                        for cell in header_cells
+                    ]
+                    if any(
+                        any(word in h for word in ("ip", "port", "type", "protocol"))
+                        for h in headers
+                    ):
+                        break
+
+            ip_index = None
+            port_index = None
+            type_index = None
+
+            for index, header in enumerate(headers):
+                if ip_index is None and (
+                    "ip" in header or "host" in header or "address" in header
+                ):
+                    ip_index = index
+
+                if port_index is None and "port" in header:
+                    port_index = index
+
+                if type_index is None and (
+                    "type" in header or "protocol" in header
+                ):
+                    type_index = index
+
             for row in rows:
+                cells = row.find_all(["td", "th"])
 
-                tds = [
-                    td.get_text(strip=True)
-                    for td in row.find_all("td")
-                ]
-
-                if len(tds) < 2:
+                if len(cells) < 2:
                     continue
+
+                values = [
+                    cell.get_text(" ", strip=True)
+                    for cell in cells
+                ]
 
                 row_ip = None
                 row_port = None
-                row_type = default_type.upper()
+                row_type = None
 
-                for td in tds:
+                if ip_index is not None and ip_index < len(values):
+                    candidate = values[ip_index]
 
-                    if re.match(
-                        rf"^{IPV4_FULL}$",
-                        td
-                    ):
-                        row_ip = td
+                    if re.fullmatch(rf"{IPV4_FULL}", candidate):
+                        row_ip = candidate
 
-                    elif (
-                        re.match(r"^\d{1,5}$", td)
-                        and 1 <= int(td) <= 65535
-                    ):
-                        row_port = td
+                if port_index is not None and port_index < len(values):
+                    candidate = values[port_index]
 
-                    elif td.upper() in [
-                        "HTTP",
-                        "HTTPS",
-                        "SOCKS4",
-                        "SOCKS5"
-                    ]:
-                        row_type = td.upper()
+                    if re.fullmatch(r"\d{1,5}", candidate):
+                        row_port = candidate
 
-                if row_ip and row_port:
-                    proxies.append(
-                        (
-                            f"{row_ip}:{row_port}",
-                            row_type
-                        )
-                    )
+                if type_index is not None and type_index < len(values):
+                    candidate = values[type_index].upper()
 
-        if not proxies:
+                    for proxy_type in valid_types:
+                        if proxy_type in candidate:
+                            row_type = proxy_type
+                            break
 
+                for value in values:
+                    if row_ip is None and re.fullmatch(rf"{IPV4_FULL}", value):
+                        row_ip = value
+
+                    if row_port is None and re.fullmatch(r"\d{1,5}", value):
+                        if 1 <= int(value) <= 65535:
+                            row_port = value
+
+                    if row_type is None:
+                        upper_value = value.upper()
+
+                        for proxy_type in valid_types:
+                            if upper_value == proxy_type:
+                                row_type = proxy_type
+                                break
+
+                if not row_ip or not row_port:
+                    continue
+
+                if not 1 <= int(row_port) <= 65535:
+                    continue
+
+                if row_type is None:
+                    if fallback_type in valid_types:
+                        row_type = fallback_type
+                    else:
+                        continue
+
+                proxy = f"{row_ip}:{int(row_port)}"
+                key = (proxy, row_type)
+
+                if key not in seen:
+                    seen.add(key)
+                    proxies.append(key)
+
+        if not proxies and fallback_type in valid_types:
             text_content = soup.get_text(" ")
 
             matches = re.findall(
-                rf"({IPV4_FULL})[:\s](\d{{1,5}})",
+                rf"(?<![\d.])({IPV4_FULL})\s*:\s*(\d{{1,5}})(?!\d)",
                 text_content
             )
 
             for ip, port in matches:
+                if not 1 <= int(port) <= 65535:
+                    continue
 
-                if 1 <= int(port) <= 65535:
-                    proxies.append(
-                        (
-                            f"{ip}:{port}",
-                            default_type.upper()
-                        )
-                    )
+                proxy = f"{ip}:{int(port)}"
+                key = (proxy, fallback_type)
+
+                if key not in seen:
+                    seen.add(key)
+                    proxies.append(key)
 
         return proxies
 
@@ -1755,18 +1807,13 @@ class SiteProxyExtractor:
     ) -> List[Tuple[str, str]]:
 
         if url in self.dead_cache:
-            logger.info(
-                f"Skipping dead site: {url}"
-            )
+            logger.info(f"Skipping dead site: {url}")
             return []
 
         html_text = self.fetch_page(url)
 
         if not html_text:
-
-            failure_count = record_channel_failure(
-                url
-            )
+            failure_count = record_channel_failure(url)
 
             if failure_count >= DEAD_FAILURE_THRESHOLD:
                 self.dead_cache.add(url)
@@ -1774,34 +1821,36 @@ class SiteProxyExtractor:
             return []
 
         try:
-
-            if "spys.one" in url:
-                proxies = self.parse_spys_one(
-                    html_text
-                )
+            if "spys.one" in url.lower():
+                proxies = self.parse_spys_one(html_text)
             else:
                 proxies = self.parse_general_html(
                     html_text,
                     default_type
                 )
 
-        except Exception as e:
+            remove_from_dead_cache(url)
+            self.dead_cache.discard(url)
 
-            logger.error(
-                f"Site extraction failed "
-                f"for {url}: {e}"
+            logger.info(
+                f"Site parsed: {url} -> {len(proxies)} proxies"
             )
 
-            proxies = []
+            return proxies
 
-        remove_from_dead_cache(url)
-        self.dead_cache.discard(url)
+        except Exception as e:
+            logger.error(
+                f"Site extraction failed for {url}: {e}"
+            )
 
-        return proxies
+            failure_count = record_channel_failure(url)
 
-    def collect_all_site_proxies(
-        self
-    ) -> List[Tuple[str, str]]:
+            if failure_count >= DEAD_FAILURE_THRESHOLD:
+                self.dead_cache.add(url)
+
+            return []
+
+    def collect_all_site_proxies(self) -> List[Tuple[str, str]]:
         all_proxies = []
         seen = set()
 
@@ -1812,11 +1861,16 @@ class SiteProxyExtractor:
             "SOCKS5": 0
         }
 
+        valid_types = set(stats)
+
         logger.info(
             f"Starting collection from {len(PROXY_SITES)} sites"
         )
 
-        for site_index, (url, p_type) in enumerate(PROXY_SITES, start=1):
+        for site_index, (url, p_type) in enumerate(
+            PROXY_SITES,
+            start=1
+        ):
             logger.info(
                 f"Processing site {site_index}/{len(PROXY_SITES)}: "
                 f"{url} ({p_type})"
@@ -1828,18 +1882,41 @@ class SiteProxyExtractor:
             for ip_port, actual_type in found:
                 actual_type = actual_type.upper()
 
-                if actual_type not in stats:
-                    actual_type = p_type.upper()
+                if actual_type not in valid_types:
+                    if p_type.upper() in valid_types:
+                        actual_type = p_type.upper()
+                    else:
+                        continue
 
-                if actual_type not in stats:
+                match = re.fullmatch(
+                    rf"({IPV4_FULL}):(\d{{1,5}})",
+                    ip_port
+                )
+
+                if not match:
                     continue
 
-                key = (actual_type, ip_port)
+                ip, port = match.groups()
+
+                try:
+                    ipaddress.IPv4Address(ip)
+                    port_number = int(port)
+                except (ValueError, TypeError):
+                    continue
+
+                if not 1 <= port_number <= 65535:
+                    continue
+
+                normalized = f"{ip}:{port_number}"
+                key = (actual_type, normalized)
 
                 if key in seen:
                     continue
 
-                if self.is_proxy_already_sent(ip_port):
+                if self.is_proxy_already_sent(
+                    normalized,
+                    actual_type
+                ):
                     continue
 
                 if stats[actual_type] >= MAX_SITE_PROXIES_PER_TYPE:
@@ -1849,7 +1926,7 @@ class SiteProxyExtractor:
                 stats[actual_type] += 1
 
                 all_proxies.append(
-                    (ip_port, actual_type)
+                    (normalized, actual_type)
                 )
 
                 site_new += 1
@@ -2078,18 +2155,19 @@ class TelegramSender:
         self,
         proxies: List[str],
         title: str
-    ) -> bool:
+    ) -> List[str]:
 
         if not proxies:
-            return False
+            return []
 
         chunks = [
             proxies[i:i + 100]
             for i in range(0, len(proxies), 100)
         ]
 
-        for idx, chunk in enumerate(chunks):
+        successful = []
 
+        for idx, chunk in enumerate(chunks):
             part = (
                 f" ({idx + 1}/{len(chunks)})"
                 if len(chunks) > 1
@@ -2106,12 +2184,22 @@ class TelegramSender:
                 f"{TEXT_FOOTER}"
             )
 
-            if not self.send_message(msg):
-                return False
+            message_id = self.send_message(msg)
+
+            if message_id:
+                successful.extend(chunk)
+                logger.info(
+                    f"Text proxy chunk {idx + 1}/{len(chunks)} "
+                    f"sent successfully: {message_id}"
+                )
+            else:
+                logger.error(
+                    f"Text proxy chunk {idx + 1}/{len(chunks)} failed."
+                )
 
             time.sleep(1)
 
-        return True
+        return successful
 
 
 class ProxyScheduler:
@@ -2141,6 +2229,7 @@ class ProxyScheduler:
         site_proxies = self.site_ext.collect_all_site_proxies()
 
         site_socks5 = []
+        site_socks5_originals = {}
 
         for proxy, proxy_type in site_proxies:
             if proxy_type != "SOCKS5":
@@ -2164,6 +2253,8 @@ class ProxyScheduler:
                     site_socks5.append(
                         (normalized, "SOCKS5")
                     )
+
+                    site_socks5_originals[normalized] = proxy
 
                 else:
                     logger.warning(
@@ -2221,32 +2312,26 @@ class ProxyScheduler:
                 message_id = self.sender.send_proxies_batch(batch)
 
                 if message_id:
-                    original_proxies = []
+                    sent_records = []
 
                     for proxy, proxy_type in batch:
-                        if proxy_type == "SOCKS5":
-                            if proxy.startswith("tg://socks?"):
-                                params = parse_qs(
-                                    urlparse(proxy).query
-                                )
+                        if proxy_type == "SOCKS5" and proxy in site_socks5_originals:
+                            original = site_socks5_originals[proxy]
+                            sent_records.append(
+                                (original, "SOCKS5")
+                            )
+                        else:
+                            sent_records.append(
+                                (proxy, proxy_type)
+                            )
 
-                                server = params.get("server", [""])[0]
-                                port = params.get("port", [""])[0]
+                    mark_as_sent_batch(sent_records)
 
-                                if server and port:
-                                    original_proxies.append(
-                                        f"{server}:{port}"
-                                    )
-                                    continue
-
-                        original_proxies.append(proxy)
-
-                    mark_as_sent_batch(original_proxies)
-
-                    for proxy in original_proxies:
-                        proxy_hash = hashlib.md5(
-                            proxy.encode("utf-8")
-                        ).hexdigest()
+                    for proxy, proxy_type in sent_records:
+                        proxy_hash = get_proxy_hash(
+                            proxy,
+                            proxy_type
+                        )
 
                         self.tg_ext.sent_hashes.add(proxy_hash)
                         self.site_ext.sent_hashes.add(proxy_hash)
@@ -2266,26 +2351,37 @@ class ProxyScheduler:
                 await asyncio.sleep(1)
 
         text_groups = [
-            (http_list, "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈"),
-            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈"),
-            (socks4_list, "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈")
+            (http_list, "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈", "HTTP"),
+            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈", "HTTPS"),
+            (socks4_list, "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈", "SOCKS4")
         ]
 
-        for proxy_list, title in text_groups:
+        for proxy_list, title, proxy_type in text_groups:
             if not proxy_list:
                 continue
 
-            if self.sender.send_proxies_text(proxy_list, title):
-                mark_as_sent_batch(proxy_list)
+            successful = self.sender.send_proxies_text(
+                proxy_list,
+                title
+            )
 
-                for proxy in proxy_list:
-                    proxy_hash = hashlib.md5(
-                        proxy.encode("utf-8")
-                    ).hexdigest()
+            if successful:
+                sent_records = [
+                    (proxy, proxy_type)
+                    for proxy in successful
+                ]
+
+                mark_as_sent_batch(sent_records)
+
+                for proxy, actual_type in sent_records:
+                    proxy_hash = get_proxy_hash(
+                        proxy,
+                        actual_type
+                    )
 
                     self.site_ext.sent_hashes.add(proxy_hash)
 
-                sent_count += len(proxy_list)
+                sent_count += len(successful)
 
         if sent_count > 0:
             self.sender.send_sticker()

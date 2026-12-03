@@ -51,7 +51,7 @@ if PROXY_SITES_RAW:
 IPV4 = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
 IPV4_FULL = rf"{IPV4}(?:\.{IPV4}){{3}}"
 
-MT_SECRET = r"[A-Za-z0-9_-+/=]{16,}"
+MT_SECRET = r"[A-Za-z0-9_+/=\-]{16,}"
 SOCKS_CRED = r"[^:\s]+"
 
 PROXY_PATTERNS = [
@@ -823,7 +823,7 @@ class MTProtoSocksExtractor:
             return ""
 
         match = re.fullmatch(
-            rf"({IPV4_FULL}):(\d{{1,5}}):([A-Za-z0-9_\-+/=]{{16,}})",
+            rf"({IPV4_FULL}):(\d{{1,5}}):([A-Za-z0-9_+/=\-]{{16,}})",
             proxy
         )
 
@@ -1777,6 +1777,7 @@ class SiteProxyExtractor:
                     if indexes["protocol"] is None and (
                         header in {
                             "protocol",
+                            "protocols",
                             "proxy protocol",
                             "type",
                             "proxy type"

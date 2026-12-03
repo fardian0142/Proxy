@@ -44,9 +44,14 @@ PROXY_SITES_RAW = os.environ.get("PROXY_SITES", "").strip()
 PROXY_SITES = []
 if PROXY_SITES_RAW:
     for line in PROXY_SITES_RAW.splitlines():
+        line = line.strip()
+        if not line:
+            continue
         if "|" in line:
             url, ptype = line.rsplit("|", 1)
             PROXY_SITES.append((url.strip(), ptype.strip().lower()))
+        else:
+            PROXY_SITES.append((line, "table"))
 
 IPV4 = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
 IPV4_FULL = rf"{IPV4}(?:\.{IPV4}){{3}}"

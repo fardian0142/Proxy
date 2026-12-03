@@ -1008,6 +1008,50 @@ class SiteProxyExtractor:
 
         return proxies
 
+    def parse_proxycompass(self, html_text: str) -> List[Tuple[str, str]]:
+        soup = BeautifulSoup(html_text, "html.parser")
+        proxies = []
+        seen = set()
+        valid_types = {"HTTP", "HTTPS", "SOCKS4", "SOCKS5"}
+
+        for card in soup.find_all(["div", "article", "section", "li"]):
+            text = card.get_text(" ", strip=True)
+            if not text:
+                continue
+
+            if "🇮🇷" not in text and "iran" not in text.lower() and "tehran" not in text.lower():
+                continue
+
+            match = re.search(rf"({IPV4_FULL})\s*:\s*(\d{{1,5}})", text)
+            if not match:
+                continue
+
+            ip, port = match.groups()
+            proxy = self.extract_valid_ip_port(ip, port)
+            if not proxy:
+                continue
+
+            actual_type = None
+            for keyword, ptype in (
+                ("socks5", "SOCKS5"),
+                ("socks4", "SOCKS4"),
+                ("https", "HTTPS"),
+                ("http", "HTTP"),
+            ):
+                if re.search(rf"\b{keyword}\b", text, re.IGNORECASE):
+                    actual_type = ptype
+                    break
+
+            if actual_type not in valid_types:
+                continue
+
+            key = (proxy, actual_type)
+            if key not in seen:
+                seen.add(key)
+                proxies.append(key)
+
+        return proxies
+
     def extract_from_site(self, url: str, default_type: str) -> List[Tuple[str, str]]:
         if url in self.dead_cache:
             logger.info(f"Skipping dead site: {url}")
@@ -1034,8 +1078,11 @@ class SiteProxyExtractor:
             pages_processed += 1
 
             try:
-                if "spys.one" in urlparse(current_url).netloc.lower():
+                netloc = urlparse(current_url).netloc.lower()
+                if "spys.one" in netloc:
                     proxies = self.parse_spys_one(html_text)
+                elif "proxycompass.com" in netloc:
+                    proxies = self.parse_proxycompass(html_text)
                 else:
                     proxies = self.parse_general_html(html_text, default_type)
 
@@ -1288,7 +1335,7 @@ class ProxyScheduler:
 
         text_groups = [
             (http_list, "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈", "HTTP"),
-            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈", "HTTPS"),
+            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾🆇🆈", "HTTPS"),
             (socks4_list, "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈", "SOCKS4")
         ]
 

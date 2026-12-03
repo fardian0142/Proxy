@@ -1536,6 +1536,64 @@ class SiteProxyExtractor:
             get_dead_cache()
         )
 
+    @staticmethod
+    def normalize_header(value: str) -> str:
+        value = (value or "").strip().lower()
+        value = re.sub(r"[\s_\-./]+", " ", value)
+        return re.sub(r"[^a-z0-9 ]", "", value).strip()
+
+    @staticmethod
+    def detect_protocol(cell) -> Optional[str]:
+        if cell is None:
+            return None
+
+        parts = [
+            cell.get_text(" ", strip=True)
+        ]
+
+        parts.extend(
+            tag.get("href", "")
+            for tag in cell.find_all("a", href=True)
+        )
+
+        value = " ".join(parts).lower()
+        value = re.sub(r"[^a-z0-9]+", " ", value)
+
+        patterns = (
+            (r"\bsocks\s*5\b|\bsocks5\b", "SOCKS5"),
+            (r"\bsocks\s*4\b|\bsocks4\b", "SOCKS4"),
+            (r"\bhttps\b", "HTTPS"),
+            (r"\bhttp\b", "HTTP"),
+        )
+
+        for pattern, proxy_type in patterns:
+            if re.search(pattern, value):
+                return proxy_type
+
+        return None
+
+    @staticmethod
+    def extract_valid_ip_port(ip_value: str, port_value: str) -> Optional[str]:
+        ip_value = (ip_value or "").strip()
+        port_value = (port_value or "").strip()
+
+        if not re.fullmatch(IPV4_FULL, ip_value):
+            return None
+
+        if not re.fullmatch(r"\d{1,5}", port_value):
+            return None
+
+        try:
+            ipaddress.IPv4Address(ip_value)
+            port = int(port_value)
+        except (ValueError, TypeError):
+            return None
+
+        if not 1 <= port <= 65535:
+            return None
+
+        return f"{ip_value}:{port}"
+
     def is_proxy_already_sent(
         self,
         proxy: str,
@@ -1664,139 +1722,186 @@ class SiteProxyExtractor:
         default_type: str
     ) -> List[Tuple[str, str]]:
 
+        soup = BeautifulSoup(html_text, "html.parser")
+
         proxies = []
         seen = set()
 
-        soup = BeautifulSoup(html_text, "html.parser")
-
         valid_types = {"HTTP", "HTTPS", "SOCKS4", "SOCKS5"}
-        fallback_type = default_type.upper()
+
+        fallback_type = (default_type or "").strip().upper()
+
+        if fallback_type in {"TABLE", "AUTO", "AUTODETECT"}:
+            fallback_type = ""
+
+        def find_header_indexes(rows):
+            best_indexes = None
+            best_score = 0
+            best_row_index = -1
+
+            for row_index, row in enumerate(rows[:6]):
+                cells = row.find_all(["th", "td"], recursive=False)
+
+                if not cells:
+                    continue
+
+                headers = [
+                    self.normalize_header(
+                        cell.get_text(" ", strip=True)
+                    )
+                    for cell in cells
+                ]
+
+                indexes = {
+                    "ip": None,
+                    "port": None,
+                    "protocol": None
+                }
+
+                for index, header in enumerate(headers):
+                    if indexes["ip"] is None and (
+                        header in {"ip", "proxy ip", "ip address", "proxy address"}
+                        or "ip address" in header
+                        or "proxy ip" in header
+                        or header in {"host", "hostname", "proxy host"}
+                    ):
+                        indexes["ip"] = index
+
+                    if indexes["port"] is None and (
+                        header == "port"
+                        or header == "proxy port"
+                        or header.endswith(" port")
+                    ):
+                        indexes["port"] = index
+
+                    if indexes["protocol"] is None and (
+                        header in {
+                            "protocol",
+                            "proxy protocol",
+                            "type",
+                            "proxy type"
+                        }
+                        or "protocol" in header
+                    ):
+                        indexes["protocol"] = index
+
+                score = (
+                    int(indexes["ip"] is not None) * 3
+                    + int(indexes["port"] is not None) * 3
+                    + int(indexes["protocol"] is not None) * 2
+                )
+
+                if score > best_score:
+                    best_score = score
+                    best_indexes = indexes
+                    best_row_index = row_index
+
+            if (
+                best_indexes
+                and best_indexes["ip"] is not None
+                and best_indexes["port"] is not None
+            ):
+                return best_indexes, best_row_index
+
+            return None, -1
 
         for table in soup.find_all("table"):
             rows = table.find_all("tr")
 
-            headers = []
+            if not rows:
+                continue
 
-            for header_row in table.find_all("tr")[:2]:
-                header_cells = header_row.find_all(["th", "td"])
+            indexes, header_row_index = find_header_indexes(rows)
 
-                if header_cells:
-                    headers = [
-                        cell.get_text(" ", strip=True).lower()
-                        for cell in header_cells
-                    ]
-                    if any(
-                        any(word in h for word in ("ip", "port", "type", "protocol"))
-                        for h in headers
-                    ):
-                        break
+            if indexes is None:
+                continue
 
-            ip_index = None
-            port_index = None
-            type_index = None
+            for row in rows[header_row_index + 1:]:
+                cells = row.find_all(["td", "th"], recursive=False)
 
-            for index, header in enumerate(headers):
-                if ip_index is None and (
-                    "ip" in header or "host" in header or "address" in header
+                if not cells:
+                    continue
+
+                ip_index = indexes["ip"]
+                port_index = indexes["port"]
+                protocol_index = indexes["protocol"]
+
+                if (
+                    ip_index >= len(cells)
+                    or port_index >= len(cells)
                 ):
-                    ip_index = index
+                    continue
 
-                if port_index is None and "port" in header:
-                    port_index = index
+                ip_value = cells[ip_index].get_text(
+                    " ",
+                    strip=True
+                )
 
-                if type_index is None and (
-                    "type" in header or "protocol" in header
+                port_value = cells[port_index].get_text(
+                    " ",
+                    strip=True
+                )
+
+                proxy = self.extract_valid_ip_port(
+                    ip_value,
+                    port_value
+                )
+
+                if not proxy:
+                    continue
+
+                actual_type = None
+
+                if (
+                    protocol_index is not None
+                    and protocol_index < len(cells)
                 ):
-                    type_index = index
+                    actual_type = self.detect_protocol(
+                        cells[protocol_index]
+                    )
 
-            for row in rows:
-                cells = row.find_all(["td", "th"])
+                if actual_type is None and fallback_type in valid_types:
+                    actual_type = fallback_type
 
-                if len(cells) < 2:
+                if actual_type not in valid_types:
                     continue
 
-                values = [
-                    cell.get_text(" ", strip=True)
-                    for cell in cells
-                ]
+                key = (proxy, actual_type)
 
-                row_ip = None
-                row_port = None
-                row_type = None
-
-                if ip_index is not None and ip_index < len(values):
-                    candidate = values[ip_index]
-
-                    if re.fullmatch(rf"{IPV4_FULL}", candidate):
-                        row_ip = candidate
-
-                if port_index is not None and port_index < len(values):
-                    candidate = values[port_index]
-
-                    if re.fullmatch(r"\d{1,5}", candidate):
-                        row_port = candidate
-
-                if type_index is not None and type_index < len(values):
-                    candidate = values[type_index].upper()
-
-                    for proxy_type in valid_types:
-                        if proxy_type in candidate:
-                            row_type = proxy_type
-                            break
-
-                for value in values:
-                    if row_ip is None and re.fullmatch(rf"{IPV4_FULL}", value):
-                        row_ip = value
-
-                    if row_port is None and re.fullmatch(r"\d{1,5}", value):
-                        if 1 <= int(value) <= 65535:
-                            row_port = value
-
-                    if row_type is None:
-                        upper_value = value.upper()
-
-                        for proxy_type in valid_types:
-                            if upper_value == proxy_type:
-                                row_type = proxy_type
-                                break
-
-                if not row_ip or not row_port:
+                if key in seen:
                     continue
 
-                if not 1 <= int(row_port) <= 65535:
-                    continue
-
-                if row_type is None:
-                    if fallback_type in valid_types:
-                        row_type = fallback_type
-                    else:
-                        continue
-
-                proxy = f"{row_ip}:{int(row_port)}"
-                key = (proxy, row_type)
-
-                if key not in seen:
-                    seen.add(key)
-                    proxies.append(key)
+                seen.add(key)
+                proxies.append(key)
 
         if not proxies and fallback_type in valid_types:
-            text_content = soup.get_text(" ")
+            for row in soup.find_all("tr"):
+                cells = row.find_all(["td", "th"], recursive=False)
 
-            matches = re.findall(
-                rf"(?<![\d.])({IPV4_FULL})\s*:\s*(\d{{1,5}})(?!\d)",
-                text_content
-            )
-
-            for ip, port in matches:
-                if not 1 <= int(port) <= 65535:
+                if not cells:
                     continue
 
-                proxy = f"{ip}:{int(port)}"
-                key = (proxy, fallback_type)
+                row_text = " ".join(
+                    cell.get_text(" ", strip=True)
+                    for cell in cells
+                )
 
-                if key not in seen:
-                    seen.add(key)
-                    proxies.append(key)
+                matches = re.findall(
+                    rf"(?<![\d.])({IPV4_FULL})\s*[:]\s*(\d{{1,5}})(?!\d)",
+                    row_text
+                )
+
+                for ip, port in matches:
+                    proxy = self.extract_valid_ip_port(ip, port)
+
+                    if not proxy:
+                        continue
+
+                    key = (proxy, fallback_type)
+
+                    if key not in seen:
+                        seen.add(key)
+                        proxies.append(key)
 
         return proxies
 
@@ -1828,6 +1933,9 @@ class SiteProxyExtractor:
                     html_text,
                     default_type
                 )
+
+            if not isinstance(proxies, list):
+                raise ValueError("Parser returned an invalid result")
 
             remove_from_dead_cache(url)
             self.dead_cache.discard(url)
@@ -1871,22 +1979,29 @@ class SiteProxyExtractor:
             PROXY_SITES,
             start=1
         ):
+            configured_type = (p_type or "").strip().upper()
+
             logger.info(
                 f"Processing site {site_index}/{len(PROXY_SITES)}: "
-                f"{url} ({p_type})"
+                f"{url} ({configured_type})"
             )
 
-            found = self.extract_from_site(url, p_type)
+            found = self.extract_from_site(
+                url,
+                configured_type
+            )
+
             site_new = 0
 
             for ip_port, actual_type in found:
-                actual_type = actual_type.upper()
+                actual_type = (actual_type or "").strip().upper()
 
                 if actual_type not in valid_types:
-                    if p_type.upper() in valid_types:
-                        actual_type = p_type.upper()
-                    else:
-                        continue
+                    logger.debug(
+                        f"Rejected unknown proxy type: "
+                        f"{actual_type} | {ip_port}"
+                    )
+                    continue
 
                 match = re.fullmatch(
                     rf"({IPV4_FULL}):(\d{{1,5}})",
@@ -1898,17 +2013,15 @@ class SiteProxyExtractor:
 
                 ip, port = match.groups()
 
-                try:
-                    ipaddress.IPv4Address(ip)
-                    port_number = int(port)
-                except (ValueError, TypeError):
+                normalized = self.extract_valid_ip_port(
+                    ip,
+                    port
+                )
+
+                if not normalized:
                     continue
 
-                if not 1 <= port_number <= 65535:
-                    continue
-
-                normalized = f"{ip}:{port_number}"
-                key = (actual_type, normalized)
+                key = (normalized, actual_type)
 
                 if key in seen:
                     continue

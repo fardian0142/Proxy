@@ -31,6 +31,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Clear site dead cache
+        run: python clear_cache.py
+
       - name: Run proxy extractor
         run: python main.py
         env:

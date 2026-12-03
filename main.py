@@ -1314,24 +1314,34 @@ class SiteProxyExtractor:
         if cell is None:
             return None
 
-        values = [cell.get_text(" ", strip=True)]
+        values = [
+            cell.get_text(" ", strip=True),
+            cell.get("href", ""),
+            cell.get("title", ""),
+            cell.get("aria-label", ""),
+            cell.get("data-ip", ""),
+            cell.get("data-port", ""),
+            cell.get("data-proxy", ""),
+            cell.get("data-host", "")
+        ]
 
-        values.extend(
-            tag.get("href", "")
-            for tag in cell.find_all("a", href=True)
-        )
+        for tag in cell.find_all(True):
+            for attr in (
+                "href",
+                "title",
+                "alt",
+                "aria-label",
+                "data-ip",
+                "data-port",
+                "data-proxy",
+                "data-host",
+                "data-endpoint",
+                "value"
+            ):
+                value = tag.get(attr)
 
-        values.extend(
-            tag.get("data-ip", "")
-            for tag in cell.find_all(True)
-            if tag.get("data-ip")
-        )
-
-        values.extend(
-            tag.get("data-proxy", "")
-            for tag in cell.find_all(True)
-            if tag.get("data-proxy")
-        )
+                if value:
+                    values.append(str(value))
 
         pattern = re.compile(
             rf"(?<![\d.])({IPV4_FULL})\s*:\s*(\d{{1,5}})(?!\d)"
@@ -1341,18 +1351,45 @@ class SiteProxyExtractor:
             if not value:
                 continue
 
-            match = pattern.search(str(value))
-
-            if not match:
-                continue
-
-            proxy = SiteProxyExtractor.extract_valid_ip_port(
-                match.group(1),
-                match.group(2)
+            decoded = unquote(
+                str(value).replace("&amp;", "&")
             )
 
-            if proxy:
-                return proxy
+            match = pattern.search(decoded)
+
+            if match:
+                proxy = SiteProxyExtractor.extract_valid_ip_port(
+                    match.group(1),
+                    match.group(2)
+                )
+
+                if proxy:
+                    return proxy
+
+        ip_values = []
+        port_values = []
+
+        for value in values:
+            if not value:
+                continue
+
+            value = str(value).strip()
+
+            if re.fullmatch(IPV4_FULL, value):
+                ip_values.append(value)
+
+            elif re.fullmatch(r"\d{1,5}", value):
+                port_values.append(value)
+
+        for ip_value in ip_values:
+            for port_value in port_values:
+                proxy = SiteProxyExtractor.extract_valid_ip_port(
+                    ip_value,
+                    port_value
+                )
+
+                if proxy:
+                    return proxy
 
         return None
 
@@ -1691,14 +1728,17 @@ class SiteProxyExtractor:
             }
         }
 
-        def get_header_map(cells):
-            indexes = {
+        def empty_indexes():
+            return {
                 "ip": [],
                 "port": [],
                 "combined": [],
                 "protocol": [],
                 "country": []
             }
+
+        def get_header_map(cells):
+            indexes = empty_indexes()
 
             for index, cell in enumerate(cells):
                 header = self.normalize_header(
@@ -1709,22 +1749,12 @@ class SiteProxyExtractor:
                     continue
 
                 for field, aliases in header_aliases.items():
-                    if (
-                        header in aliases
-                        or (
-                            field == "protocol"
-                            and "protocol" in header
-                        )
-                        or (
-                            field == "country"
-                            and "country" in header
-                        )
-                    ):
+                    if header in aliases:
                         indexes[field].append(index)
 
                 if (
-                    "ip" in header
-                    and "port" in header
+                    re.search(r"\bip\b", header)
+                    and re.search(r"\bport\b", header)
                     and index not in indexes["combined"]
                 ):
                     indexes["combined"].append(index)
@@ -1736,25 +1766,42 @@ class SiteProxyExtractor:
                 return ""
 
             values = [
-                cell.get_text(" ", strip=True),
-                cell.get("title", ""),
-                cell.get("aria-label", "")
+                cell.get_text(" ", strip=True)
             ]
 
-            for tag in cell.find_all(True):
-                values.extend([
-                    tag.get("title", ""),
-                    tag.get("alt", ""),
-                    tag.get("aria-label", ""),
-                    tag.get("data-ip", ""),
-                    tag.get("data-proxy", "")
-                ])
+            for attr in (
+                "title",
+                "aria-label",
+                "data-ip",
+                "data-port",
+                "data-proxy",
+                "data-host",
+                "data-country"
+            ):
+                value = cell.get(attr)
 
-            return " ".join(
-                str(value)
-                for value in values
-                if value
-            )
+                if value:
+                    values.append(str(value))
+
+            for tag in cell.find_all(True):
+                for attr in (
+                    "title",
+                    "alt",
+                    "aria-label",
+                    "data-ip",
+                    "data-port",
+                    "data-proxy",
+                    "data-host",
+                    "data-endpoint",
+                    "data-country",
+                    "value"
+                ):
+                    value = tag.get(attr)
+
+                    if value:
+                        values.append(str(value))
+
+            return " ".join(values)
 
         def get_row_protocol(cells, indexes):
             for index in indexes["protocol"]:
@@ -1769,23 +1816,28 @@ class SiteProxyExtractor:
                     return protocol
 
             for cell in cells:
-                text = cell.get_text(" ", strip=True)
+                text = cell.get_text(
+                    " ",
+                    strip=True
+                )
 
                 if not text:
                     continue
 
                 protocol = self.detect_protocol(cell)
 
-                if protocol in valid_types:
-                    if re.fullmatch(
+                if (
+                    protocol in valid_types
+                    and re.fullmatch(
                         r"(?i)(https?|socks\s*4|socks\s*5|socks4|socks5)(?:\s+proxy)?",
                         text.strip()
-                    ):
-                        return protocol
+                    )
+                ):
+                    return protocol
 
             for cell in cells:
                 values = [
-                    cell.get_text(" ", strip=True)
+                    get_cell_text(cell)
                 ]
 
                 values.extend(
@@ -1818,6 +1870,19 @@ class SiteProxyExtractor:
                     for value in country_values
                 ), True
 
+            for cell in cells:
+                for tag in [cell] + cell.find_all(True):
+                    for attr in (
+                        "data-country",
+                        "title",
+                        "aria-label",
+                        "alt"
+                    ):
+                        value = tag.get(attr)
+
+                        if value and self.is_iran(str(value)):
+                            return True, True
+
             row_text = " ".join(
                 get_cell_text(cell)
                 for cell in cells
@@ -1829,9 +1894,19 @@ class SiteProxyExtractor:
             return True, False
 
         def get_endpoint(cells, indexes):
-            for index in indexes["combined"]:
-                if index >= len(cells):
+            ordered_indexes = (
+                indexes["combined"]
+                + indexes["ip"]
+                + indexes["port"]
+            )
+
+            checked = set()
+
+            for index in ordered_indexes:
+                if index >= len(cells) or index in checked:
                     continue
+
+                checked.add(index)
 
                 proxy = self.extract_endpoint_from_cell(
                     cells[index]
@@ -1857,9 +1932,7 @@ class SiteProxyExtractor:
                     strip=True
                 )
 
-                normalized = self.normalize_header(
-                    value
-                )
+                normalized = self.normalize_header(value)
 
                 if (
                     index in indexes["ip"]
@@ -1913,6 +1986,8 @@ class SiteProxyExtractor:
             f"parse_general_html -> tables_found={len(tables)}"
         )
 
+        country_column_detected = False
+
         for table_index, table in enumerate(tables):
             rows = table.find_all("tr")
 
@@ -1920,17 +1995,10 @@ class SiteProxyExtractor:
                 continue
 
             header_row_index = None
-            indexes = {
-                "ip": [],
-                "port": [],
-                "combined": [],
-                "protocol": [],
-                "country": []
-            }
-
+            indexes = empty_indexes()
             best_score = 0
 
-            for row_index, row in enumerate(rows[:12]):
+            for row_index, row in enumerate(rows[:15]):
                 cells = row.find_all(
                     ["th", "td"],
                     recursive=False
@@ -1953,6 +2021,9 @@ class SiteProxyExtractor:
                     best_score = score
                     indexes = candidate
                     header_row_index = row_index
+
+            if indexes["country"]:
+                country_column_detected = True
 
             start_index = (
                 header_row_index + 1
@@ -2025,7 +2096,10 @@ class SiteProxyExtractor:
                 f"extracted={table_count}"
             )
 
-        if not tables:
+        if not tables or (
+            not proxies
+            and not country_column_detected
+        ):
             text_content = soup.get_text(
                 "\n",
                 strip=True
@@ -2033,11 +2107,13 @@ class SiteProxyExtractor:
 
             logger.debug(
                 f"parse_general_html fallback -> "
-                f"text_len={len(text_content)}"
+                f"text_len={len(text_content)}, "
+                f"tables={len(tables)}, "
+                f"country_column={country_column_detected}"
             )
 
             url_pattern = re.compile(
-                rf"(?i)(https?|socks4|socks5)://[^\s<>\"'()]*?({IPV4_FULL}):(\d{{1,5}})"
+                rf"(?i)\b(https?|socks4|socks5)://[^\s<>\"'()]*?({IPV4_FULL}):(\d{{1,5}})"
             )
 
             for match in url_pattern.finditer(text_content):
@@ -2051,11 +2127,9 @@ class SiteProxyExtractor:
                 if not proxy:
                     continue
 
-                actual_type = protocol.upper()
-
                 key = (
                     proxy,
-                    actual_type
+                    protocol.upper()
                 )
 
                 if key not in seen:
@@ -2110,11 +2184,121 @@ class SiteProxyExtractor:
         current_url = url
         pages_processed = 0
 
+        original_parsed = urlparse(url)
+
         original_domain = (
-            urlparse(url).netloc.lower().removeprefix("www.")
+            original_parsed.netloc.lower().removeprefix("www.")
         )
 
+        original_path = original_parsed.path or "/"
+        original_path = re.sub(
+            r"/+",
+            "/",
+            original_path
+        )
+
+        if not original_path.endswith("/"):
+            original_path += "/"
+
         api_site = "proxyscrape.com" in original_domain
+
+        def is_valid_pagination_path(candidate_path):
+            candidate_path = re.sub(
+                r"/+",
+                "/",
+                candidate_path or "/"
+            )
+
+            if candidate_path == original_path:
+                return True
+
+            base_path = original_path.rstrip("/")
+
+            if not base_path:
+                return candidate_path.startswith("/")
+
+            return candidate_path.startswith(
+                base_path + "/"
+            )
+
+        def pagination_score(anchor, parsed_link):
+            link_text = anchor.get_text(
+                " ",
+                strip=True
+            ).lower()
+
+            aria_label = (
+                anchor.get("aria-label", "") or ""
+            ).lower()
+
+            title = (
+                anchor.get("title", "") or ""
+            ).lower()
+
+            rel = anchor.get("rel", [])
+
+            if isinstance(rel, str):
+                rel = rel.split()
+
+            rel = [
+                str(item).lower()
+                for item in rel
+            ]
+
+            indicators = (
+                link_text,
+                aria_label,
+                title
+            )
+
+            score = 0
+
+            if "next" in rel:
+                score += 10
+
+            if any(
+                marker in value
+                for value in indicators
+                for marker in (
+                    "next",
+                    "older",
+                    "load more",
+                    "next page",
+                    "بعدی",
+                    "صفحه بعد"
+                )
+            ):
+                score += 8
+
+            if link_text.strip() in {
+                "»",
+                "›",
+                "→",
+                ">"
+            }:
+                score += 5
+
+            query = parse_qs(parsed_link.query)
+
+            for key in (
+                "page",
+                "p",
+                "paged",
+                "offset",
+                "start"
+            ):
+                if key in query:
+                    score += 3
+
+            path = parsed_link.path.lower()
+
+            if re.search(
+                r"/(?:page|pages)/\d+/?$",
+                path
+            ):
+                score += 3
+
+            return score
 
         while (
             current_url
@@ -2156,10 +2340,14 @@ class SiteProxyExtractor:
                 )
 
                 if "spys.one" in current_domain:
-                    proxies = self.parse_spys_one(html_text)
+                    proxies = self.parse_spys_one(
+                        html_text
+                    )
 
                 elif api_site:
-                    proxies = self.parse_proxyscrape_api(html_text)
+                    proxies = self.parse_proxyscrape_api(
+                        html_text
+                    )
 
                 else:
                     proxies = self.parse_general_html(
@@ -2185,10 +2373,17 @@ class SiteProxyExtractor:
                     "html.parser"
                 )
 
+                current_parsed = urlparse(current_url)
                 next_candidates = []
 
-                for anchor in soup.find_all("a", href=True):
-                    href_value = anchor.get("href", "").strip()
+                for anchor in soup.find_all(
+                    "a",
+                    href=True
+                ):
+                    href_value = anchor.get(
+                        "href",
+                        ""
+                    ).strip()
 
                     if not href_value:
                         continue
@@ -2200,7 +2395,10 @@ class SiteProxyExtractor:
 
                     parsed_link = urlparse(href)
 
-                    if parsed_link.scheme not in {"http", "https"}:
+                    if parsed_link.scheme not in {
+                        "http",
+                        "https"
+                    }:
                         continue
 
                     link_domain = (
@@ -2209,6 +2407,11 @@ class SiteProxyExtractor:
                     )
 
                     if link_domain != original_domain:
+                        continue
+
+                    if not is_valid_pagination_path(
+                        parsed_link.path
+                    ):
                         continue
 
                     normalized_url = parsed_link._replace(
@@ -2221,80 +2424,48 @@ class SiteProxyExtractor:
                     ):
                         continue
 
-                    link_text = anchor.get_text(
-                        " ",
-                        strip=True
-                    ).lower()
-
-                    aria_label = (
-                        anchor.get("aria-label", "") or ""
-                    ).lower()
-
-                    title = (
-                        anchor.get("title", "") or ""
-                    ).lower()
-
-                    rel = anchor.get("rel", [])
-
-                    if isinstance(rel, str):
-                        rel = rel.split()
-
-                    rel = [
-                        str(item).lower()
-                        for item in rel
-                    ]
-
-                    indicators = (
-                        link_text,
-                        aria_label,
-                        title
+                    score = pagination_score(
+                        anchor,
+                        parsed_link
                     )
 
-                    is_next = (
-                        "next" in rel
-                        or any(
-                            marker in value
-                            for value in indicators
-                            for marker in (
-                                "next",
-                                "older",
-                                "load more",
-                                "next page",
-                                "بعدی",
-                                "صفحه بعد"
-                            )
-                        )
-                        or link_text.strip() in {
-                            "»",
-                            "›",
-                            "→",
-                            ">"
-                        }
-                    )
-
-                    if not is_next:
+                    if score <= 0:
                         continue
 
                     if (
                         parsed_link.path.rstrip("/")
-                        == urlparse(current_url).path.rstrip("/")
+                        == current_parsed.path.rstrip("/")
                         and parsed_link.query
-                        == urlparse(current_url).query
+                        == current_parsed.query
                     ):
                         continue
 
-                    next_candidates.append(normalized_url)
+                    next_candidates.append(
+                        (
+                            score,
+                            normalized_url
+                        )
+                    )
 
                 if not next_candidates:
                     break
 
-                next_link = next_candidates[0]
+                next_candidates.sort(
+                    key=lambda item: item[0],
+                    reverse=True
+                )
+
+                next_link = next_candidates[0][1]
 
                 if next_link in visited_urls:
                     logger.warning(
                         f"Pagination loop prevented: {next_link}"
                     )
                     break
+
+                logger.debug(
+                    f"Pagination selected: {next_link}"
+                )
 
                 current_url = next_link
 

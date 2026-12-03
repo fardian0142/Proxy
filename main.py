@@ -1014,8 +1014,19 @@ class SiteProxyExtractor:
         seen = set()
         valid_types = {"HTTP", "HTTPS", "SOCKS4", "SOCKS5"}
 
-        for card in soup.find_all(["div", "article", "section", "li"]):
-            text = card.get_text(" ", strip=True)
+        for element in soup.find_all(text=re.compile(IPV4_FULL)):
+            parent = element.parent
+            if not parent:
+                continue
+
+            walker = parent
+            text = ""
+            for _ in range(4):
+                if walker is None:
+                    break
+                text += " " + walker.get_text(" ", strip=True)
+                walker = walker.parent
+
             if not text:
                 continue
 
@@ -1335,7 +1346,7 @@ class ProxyScheduler:
 
         text_groups = [
             (http_list, "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈", "HTTP"),
-            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾🆇🆈", "HTTPS"),
+            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈", "HTTPS"),
             (socks4_list, "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈", "SOCKS4")
         ]
 

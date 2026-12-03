@@ -311,19 +311,35 @@ class MTProtoSocksExtractor:
         out = []
         if not text:
             return out
+
         text = text.replace("&amp;", "&").replace("&#x26;", "&")
-        for pattern in PROXY_PATTERNS:
+
+        patterns = [
+            rf"(mtproto://[^\s<>\"'()]+)",
+            rf"(https?://(?:t\.me|telegram\.me)/proxy\?[^\s<>\"'()]+)",
+            rf"(https?://(?:t\.me|telegram\.me)/socks\?[^\s<>\"'()]+)",
+            rf"(tg://proxy\?[^\s<>\"'()]+)",
+            rf"(tg://socks\?[^\s<>\"'()]+)",
+            rf"(socks5://[^\s<>\"'()]+)",
+            rf"({IPV4_FULL}:\d{{1,5}}:{MT_SECRET})",
+            rf"({IPV4_FULL}:\d{{1,5}}:{SOCKS_CRED}:{SOCKS_CRED})"
+        ]
+
+        for pattern in patterns:
             try:
                 matches = re.findall(pattern, text, re.IGNORECASE)
                 if matches:
                     out.extend(matches)
             except re.error as e:
                 logger.error(f"Regex error: {e}")
+
         cleaned = []
+
         for proxy in out:
             proxy = proxy.strip().rstrip(".,;)]}>\"'،؛")
             if proxy:
                 cleaned.append(proxy)
+
         return list(dict.fromkeys(cleaned))
 
     def extract_webproxy_from_text(self, text: str) -> List[str]:
@@ -427,31 +443,53 @@ class MTProtoSocksExtractor:
         return proxy
 
     def fetch_page(self, url: str, before: Optional[int] = None) -> Optional[str]:
-        telegram_url = url.replace("t.me", "telegram.me")
+        parsed = urlparse(url)
+
+        if parsed.hostname and parsed.hostname.lower() == "t.me":
+            telegram_url = parsed._replace(
+                netloc="telegram.me"
+            ).geturl()
+        else:
+            telegram_url = url
+
         if before is not None:
             separator = "&" if "?" in telegram_url else "?"
             telegram_url = f"{telegram_url}{separator}before={before}"
+
         for attempt in range(REQUEST_RETRIES + 1):
             try:
-                response = self.session.get(telegram_url, timeout=REQUEST_TIMEOUT)
+                response = self.session.get(
+                    telegram_url,
+                    timeout=REQUEST_TIMEOUT
+                )
+
                 if response.status_code == 200:
                     return response.text
+
                 if response.status_code == 429 or response.status_code >= 500:
                     retry_after = response.headers.get("Retry-After")
+
                     try:
                         delay = min(max(int(retry_after), 1), 30)
                     except (TypeError, ValueError):
                         delay = min(3 * (attempt + 1), 15)
+
                     if attempt < REQUEST_RETRIES:
                         time.sleep(delay)
                         continue
-                logger.warning(f"Channel request failed: {url} [{response.status_code}]")
+
+                logger.warning(
+                    f"Channel request failed: {url} [{response.status_code}]"
+                )
                 return None
+
             except requests.RequestException as e:
                 if attempt >= REQUEST_RETRIES:
                     logger.warning(f"Channel request error: {url} - {e}")
                     return None
+
                 time.sleep(1.5 * (attempt + 1))
+
         return None
 
     def extract_proxies_from_channel(self, url: str) -> List[str]:
@@ -591,10 +629,18 @@ class MTProtoSocksExtractor:
                             continue
 
                         valid = (
-                            href_lower.startswith("tg://proxy?") or href_lower.startswith("tg://socks?") or
-                            href_lower.startswith("https://t.me/proxy?") or href_lower.startswith("https://t.me/socks?") or
-                            href_lower.startswith("http://t.me/proxy?") or href_lower.startswith("http://t.me/socks?") or
-                            href_lower.startswith("mtproto://") or href_lower.startswith("socks5://")
+                            href_lower.startswith("tg://proxy?") or
+                            href_lower.startswith("tg://socks?") or
+                            href_lower.startswith("https://t.me/proxy?") or
+                            href_lower.startswith("http://t.me/proxy?") or
+                            href_lower.startswith("https://t.me/socks?") or
+                            href_lower.startswith("http://t.me/socks?") or
+                            href_lower.startswith("https://telegram.me/proxy?") or
+                            href_lower.startswith("http://telegram.me/proxy?") or
+                            href_lower.startswith("https://telegram.me/socks?") or
+                            href_lower.startswith("http://telegram.me/socks?") or
+                            href_lower.startswith("mtproto://") or
+                            href_lower.startswith("socks5://")
                         )
                         if not valid:
                             continue
@@ -708,20 +754,42 @@ class SiteProxyExtractor:
     def detect_protocol(cell) -> Optional[str]:
         if cell is None:
             return None
+
         parts = [cell.get_text(" ", strip=True)]
-        parts.extend(tag.get("href", "") for tag in cell.find_all("a", href=True))
+        parts.extend(
+            tag.get("href", "")
+            for tag in cell.find_all("a", href=True)
+        )
+
         value = " ".join(parts).lower()
         value = re.sub(r"[^a-z0-9]+", " ", value)
+
         patterns = (
             (r"\bsocks\s*5\b|\bsocks5\b", "SOCKS5"),
             (r"\bsocks\s*4\b|\bsocks4\b", "SOCKS4"),
             (r"\bhttps\b", "HTTPS"),
             (r"\bhttp\b", "HTTP"),
         )
+
         for pattern, proxy_type in patterns:
             if re.search(pattern, value):
                 return proxy_type
+
         return None
+
+    @staticmethod
+    def is_iran(text: str) -> bool:
+        if not text:
+            return False
+
+        value = re.sub(r"\s+", " ", text.strip().lower())
+        value = value.replace("_", " ").replace("-", " ")
+
+        return (
+            value in {"ir", "iran", "islamic republic of iran"}
+            or value.startswith("iran ")
+            or "🇮🇷" in text
+        )
 
     @staticmethod
     def extract_valid_ip_port(ip_value: str, port_value: str) -> Optional[str]:
@@ -822,21 +890,6 @@ class SiteProxyExtractor:
         elif configured_type not in valid_types:
             configured_type = None
 
-        def is_iran(text):
-            if not text:
-                return True
-
-            value = re.sub(r"\s+", " ", text.strip().lower())
-            value = value.replace("_", " ").replace("-", " ")
-
-            if value in {"ir", "iran", "islamic republic of iran"}:
-                return True
-
-            if value.startswith("iran"):
-                return True
-
-            return "🇮🇷" in text
-
         def find_header_indexes(rows):
             best_indexes = None
             best_score = 0
@@ -920,9 +973,13 @@ class SiteProxyExtractor:
                 proto_idx = indexes["protocol"]
                 country_idx = indexes["country"]
 
-                if country_idx is not None and country_idx < len(cells):
+                if country_idx is not None:
+                    if country_idx >= len(cells):
+                        continue
+
                     country_text = cells[country_idx].get_text(" ", strip=True)
-                    if not is_iran(country_text):
+
+                    if not self.is_iran(country_text):
                         continue
 
                 if ip_idx >= len(cells) or port_idx >= len(cells):
@@ -940,7 +997,7 @@ class SiteProxyExtractor:
                 if proto_idx is not None and proto_idx < len(cells):
                     actual_type = self.detect_protocol(cells[proto_idx])
 
-                if actual_type is None and proto_idx is None:
+                if actual_type not in valid_types:
                     actual_type = self.detect_protocol(row)
 
                 if actual_type not in valid_types:
@@ -958,53 +1015,24 @@ class SiteProxyExtractor:
         if not proxies:
             text_content = soup.get_text(" ", strip=True)
 
-            matches = re.finditer(
-                rf"(?<![\d.])({IPV4_FULL})\s*:\s*(\d{{1,5}})(?!\d)",
-                text_content
-            )
-
-            for match in matches:
-                ip, port = match.groups()
-
-                proxy = self.extract_valid_ip_port(ip, port)
-                if not proxy:
-                    continue
-
-                chunk = text_content[
-                    max(0, match.start() - 80):
-                    match.end() + 120
-                ]
-
-                actual_type = None
-
-                protocol_match = re.search(
-                    r"\bsocks\s*5\b|\bsocks5\b|\bsocks\s*4\b|\bsocks4\b|\bhttps\b|\bhttp\b",
-                    chunk,
-                    re.IGNORECASE
+            if configured_type:
+                matches = re.finditer(
+                    rf"(?<![\d.])({IPV4_FULL})\s*:\s*(\d{{1,5}})(?!\d)",
+                    text_content
                 )
 
-                if protocol_match:
-                    detected = re.sub(r"[^a-z0-9]+", " ", protocol_match.group(0).lower())
-                    if re.search(r"\bsocks\s*5\b|\bsocks5\b", detected):
-                        actual_type = "SOCKS5"
-                    elif re.search(r"\bsocks\s*4\b|\bsocks4\b", detected):
-                        actual_type = "SOCKS4"
-                    elif re.search(r"\bhttps\b", detected):
-                        actual_type = "HTTPS"
-                    elif re.search(r"\bhttp\b", detected):
-                        actual_type = "HTTP"
+                for match in matches:
+                    ip, port = match.groups()
 
-                if actual_type not in valid_types:
-                    actual_type = configured_type
+                    proxy = self.extract_valid_ip_port(ip, port)
+                    if not proxy:
+                        continue
 
-                if actual_type not in valid_types:
-                    continue
+                    key = (proxy, configured_type)
 
-                key = (proxy, actual_type)
-
-                if key not in seen:
-                    seen.add(key)
-                    proxies.append(key)
+                    if key not in seen:
+                        seen.add(key)
+                        proxies.append(key)
 
         return proxies
 

@@ -878,6 +878,46 @@ class SiteProxyExtractor:
                 proxies.append(key)
         return proxies
 
+    def parse_proxyscrape_api(self, html_text: str) -> List[Tuple[str, str]]:
+        proxies = []
+        seen = set()
+        valid_types = {"HTTP", "HTTPS", "SOCKS4", "SOCKS5"}
+
+        for line in html_text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+
+            match = re.fullmatch(r"(?i)(socks4|socks5|http|https)://(\d+\.\d+\.\d+\.\d+):(\d+)", line)
+            if not match:
+                match = re.fullmatch(r"(?i)(socks4|socks5|http|https)://.*?@?(\d+\.\d+\.\d+\.\d+):(\d+)", line)
+
+            if match:
+                proto, ip, port = match.groups()
+                proxy = self.extract_valid_ip_port(ip, port)
+                if proxy:
+                    actual_type = proto.upper()
+                    if actual_type in valid_types:
+                        key = (proxy, actual_type)
+                        if key not in seen:
+                            seen.add(key)
+                            proxies.append(key)
+                continue
+
+            match = re.fullmatch(r"(\d+\.\d+\.\d+\.\d+):(\d+)", line)
+            if match:
+                ip, port = match.groups()
+                proxy = self.extract_valid_ip_port(ip, port)
+                if proxy:
+                    for actual_type in ("HTTP", "HTTPS", "SOCKS4", "SOCKS5"):
+                        key = (proxy, actual_type)
+                        if key not in seen:
+                            seen.add(key)
+                            proxies.append(key)
+                            break
+
+        return proxies
+
     def parse_general_html(self, html_text: str, default_type: str = "TABLE") -> List[Tuple[str, str]]:
         soup = BeautifulSoup(html_text, "html.parser")
         proxies = []
@@ -1062,8 +1102,11 @@ class SiteProxyExtractor:
             pages_processed += 1
 
             try:
-                if "spys.one" in urlparse(current_url).netloc.lower():
+                netloc = urlparse(current_url).netloc.lower()
+                if "spys.one" in netloc:
                     proxies = self.parse_spys_one(html_text)
+                elif "proxyscrape.com" in netloc:
+                    proxies = self.parse_proxyscrape_api(html_text)
                 else:
                     proxies = self.parse_general_html(html_text, default_type)
 

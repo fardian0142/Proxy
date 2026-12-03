@@ -16,7 +16,7 @@ from urllib.parse import urlparse, urlencode, unquote, parse_qs, urljoin
 from bs4 import BeautifulSoup
 
 logging.basicConfig(
-    level=logging.INFO,
+    level=logging.DEBUG,
     format="%(asctime)s - %(levelname)s - %(message)s"
 )
 

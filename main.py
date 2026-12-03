@@ -11,7 +11,7 @@ import ipaddress
 
 from datetime import datetime, timedelta, timezone
 from typing import List, Tuple, Optional
-from urllib.parse import urlparse, urlencode, unquote
+from urllib.parse import urlparse, urlencode, unquote, parse_qs
 
 from bs4 import BeautifulSoup
 
@@ -44,14 +44,9 @@ PROXY_SITES_RAW = os.environ.get("PROXY_SITES", "").strip()
 PROXY_SITES = []
 if PROXY_SITES_RAW:
     for line in PROXY_SITES_RAW.splitlines():
-        line = line.strip()
-        if not line:
-            continue
         if "|" in line:
             url, ptype = line.rsplit("|", 1)
             PROXY_SITES.append((url.strip(), ptype.strip().lower()))
-        else:
-            PROXY_SITES.append((line, "table"))
 
 IPV4 = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
 IPV4_FULL = rf"{IPV4}(?:\.{IPV4}){{3}}"
@@ -756,103 +751,47 @@ class MTProtoSocksExtractor:
 
         lower = proxy.lower()
 
-        if lower.startswith(
-            "http://t.me/proxy?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "https://t.me/proxy?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "http://t.me/socks?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "https://t.me/socks?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "tg://proxy?"
-        ):
-            return proxy
-
-        if lower.startswith(
-            "tg://socks?"
-        ):
-            return proxy
-
-        if lower.startswith(
+        if lower.startswith((
+            "http://t.me/proxy?",
+            "https://t.me/proxy?",
+            "http://t.me/socks?",
+            "https://t.me/socks?",
+            "tg://proxy?",
+            "tg://socks?",
             "mtproto://"
-        ):
+        )):
             return proxy
 
-        if lower.startswith(
-            "socks5://"
-        ):
-
+        if lower.startswith("socks5://"):
             try:
-                parsed = urlparse(
-                    proxy
-                )
+                parsed = urlparse(proxy)
 
-                if (
-                    not parsed.hostname
-                    or not parsed.port
-                ):
+                if not parsed.hostname or parsed.port is None:
                     return proxy
 
                 server = parsed.hostname
                 port = parsed.port
 
-                if not self.validate_port(
-                    str(port)
-                ):
+                if not self.validate_port(str(port)):
+                    return proxy
+
+                if not self.validate_ipv4(server):
                     return proxy
 
                 params = [
-                    (
-                        "server",
-                        server
-                    ),
-                    (
-                        "port",
-                        str(port)
-                    )
+                    ("server", server),
+                    ("port", str(port))
                 ]
 
                 if parsed.username:
-                    params.append(
-                        (
-                            "user",
-                            unquote(
-                                parsed.username
-                            )
-                        )
-                    )
+                    params.append(("user", unquote(parsed.username)))
 
                 if parsed.password:
-                    params.append(
-                        (
-                            "pass",
-                            unquote(
-                                parsed.password
-                            )
-                        )
-                    )
+                    params.append(("pass", unquote(parsed.password)))
 
-                return (
-                    "tg://socks?"
-                    + urlencode(
-                        params
-                    )
-                )
+                return "tg://socks?" + urlencode(params)
 
-            except Exception:
+            except (ValueError, TypeError):
                 return proxy
 
         match = re.match(
@@ -861,10 +800,7 @@ class MTProtoSocksExtractor:
         )
 
         if match:
-            ip = match.group(1)
-            port = match.group(2)
-            user = match.group(3)
-            password = match.group(4)
+            ip, port, user, password = match.groups()
 
             if (
                 self.validate_ipv4(ip)
@@ -872,13 +808,12 @@ class MTProtoSocksExtractor:
                 and len(user) <= 64
                 and len(password) <= 128
             ):
-                return (
-                    f"tg://socks?"
-                    f"server={ip}"
-                    f"&port={port}"
-                    f"&user={user}"
-                    f"&pass={password}"
-                )
+                return "tg://socks?" + urlencode({
+                    "server": ip,
+                    "port": port,
+                    "user": user,
+                    "pass": password
+                })
 
         match = re.match(
             rf"^({IPV4_FULL}):(\d{{1,5}}):([A-Za-z0-9_\-+/=]{{16,}})$",
@@ -886,9 +821,7 @@ class MTProtoSocksExtractor:
         )
 
         if match:
-            ip = match.group(1)
-            port = match.group(2)
-            secret = match.group(3)
+            ip, port, secret = match.groups()
 
             if (
                 self.validate_ipv4(ip)
@@ -1869,7 +1802,6 @@ class SiteProxyExtractor:
     def collect_all_site_proxies(
         self
     ) -> List[Tuple[str, str]]:
-
         all_proxies = []
         seen = set()
 
@@ -1881,38 +1813,20 @@ class SiteProxyExtractor:
         }
 
         logger.info(
-            f"Starting collection from "
-            f"{len(PROXY_SITES)} sites"
+            f"Starting collection from {len(PROXY_SITES)} sites"
         )
 
-        for site_index, (url, p_type) in enumerate(
-            PROXY_SITES,
-            start=1
-        ):
-
+        for site_index, (url, p_type) in enumerate(PROXY_SITES, start=1):
             logger.info(
-                f"Processing site "
-                f"{site_index}/"
-                f"{len(PROXY_SITES)}: "
+                f"Processing site {site_index}/{len(PROXY_SITES)}: "
                 f"{url} ({p_type})"
             )
 
-            found = self.extract_from_site(
-                url,
-                p_type
-            )
-
+            found = self.extract_from_site(url, p_type)
             site_new = 0
 
             for ip_port, actual_type in found:
-
-                if ip_port in seen:
-                    continue
-
-                if self.is_proxy_already_sent(
-                    ip_port
-                ):
-                    continue
+                actual_type = actual_type.upper()
 
                 if actual_type not in stats:
                     actual_type = p_type.upper()
@@ -1920,11 +1834,18 @@ class SiteProxyExtractor:
                 if actual_type not in stats:
                     continue
 
+                key = (actual_type, ip_port)
+
+                if key in seen:
+                    continue
+
+                if self.is_proxy_already_sent(ip_port):
+                    continue
+
                 if stats[actual_type] >= MAX_SITE_PROXIES_PER_TYPE:
                     continue
 
-                seen.add(ip_port)
-
+                seen.add(key)
                 stats[actual_type] += 1
 
                 all_proxies.append(
@@ -1934,14 +1855,12 @@ class SiteProxyExtractor:
                 site_new += 1
 
             logger.info(
-                f"Site completed: "
-                f"{url} -> "
+                f"Site completed: {url} -> "
                 f"{site_new} new unique proxies"
             )
 
         logger.info(
-            f"Total site proxies collected: "
-            f"{len(all_proxies)} | "
+            f"Total site proxies collected: {len(all_proxies)} | "
             f"HTTP: {stats['HTTP']} | "
             f"HTTPS: {stats['HTTPS']} | "
             f"SOCKS4: {stats['SOCKS4']} | "
@@ -2217,64 +2136,69 @@ class ProxyScheduler:
         )
 
     async def run_once(self):
+        tg_proxies = self.tg_ext.collect_all_proxies()
 
-        tg_proxies = (
-            self.tg_ext.collect_all_proxies()
-        )
-
-        site_proxies = (
-            self.site_ext.collect_all_site_proxies()
-        )
+        site_proxies = self.site_ext.collect_all_site_proxies()
 
         site_socks5 = []
-        for p, t in site_proxies:
-            if t == "SOCKS5":
-                normalized = self.tg_ext.normalize_proxy(p)
-                site_socks5.append((normalized, "SOCKS5"))
 
-        all_inline_proxies = (
-            tg_proxies + site_socks5
-        )
+        for proxy, proxy_type in site_proxies:
+            if proxy_type != "SOCKS5":
+                continue
+
+            try:
+                ip, port = proxy.rsplit(":", 1)
+
+                if (
+                    self.tg_ext.validate_ipv4(ip)
+                    and self.tg_ext.validate_port(port)
+                ):
+                    normalized = (
+                        "tg://socks?"
+                        + urlencode({
+                            "server": ip,
+                            "port": port
+                        })
+                    )
+
+                    site_socks5.append(
+                        (normalized, "SOCKS5")
+                    )
+
+                else:
+                    logger.warning(
+                        f"Invalid SOCKS5 proxy rejected: {proxy}"
+                    )
+
+            except ValueError:
+                logger.warning(
+                    f"Invalid SOCKS5 proxy format: {proxy}"
+                )
+
+        all_inline_proxies = tg_proxies + site_socks5
 
         http_list = [
-            p for p, t in site_proxies
-            if t == "HTTP"
+            p for p, t in site_proxies if t == "HTTP"
         ]
 
         https_list = [
-            p for p, t in site_proxies
-            if t == "HTTPS"
+            p for p, t in site_proxies if t == "HTTPS"
         ]
 
         socks4_list = [
-            p for p, t in site_proxies
-            if t == "SOCKS4"
+            p for p, t in site_proxies if t == "SOCKS4"
         ]
 
-        if (
-            not all_inline_proxies
-            and not site_proxies
-        ):
-
-            logger.info(
-                "No new proxies found."
-            )
-
+        if not all_inline_proxies and not site_proxies:
+            logger.info("No new proxies found.")
             return
 
         sent_count = 0
 
         if all_inline_proxies:
-
             total_batches = (
-                (
-                    len(all_inline_proxies)
-                    + MAX_PROXIES_PER_POST
-                    - 1
-                )
-                //
-                MAX_PROXIES_PER_POST
-            )
+                len(all_inline_proxies) + MAX_PROXIES_PER_POST - 1
+            ) // MAX_PROXIES_PER_POST
 
             logger.info(
                 f"Sending {len(all_inline_proxies)} inline "
@@ -2286,143 +2210,91 @@ class ProxyScheduler:
                 len(all_inline_proxies),
                 MAX_PROXIES_PER_POST
             ):
-
                 batch = all_inline_proxies[
-                    index:
-                    index + MAX_PROXIES_PER_POST
+                    index:index + MAX_PROXIES_PER_POST
                 ]
 
                 batch_number = (
-                    index
-                    // MAX_PROXIES_PER_POST
+                    index // MAX_PROXIES_PER_POST
                 ) + 1
 
-                logger.info(
-                    f"Sending inline batch "
-                    f"{batch_number}/"
-                    f"{total_batches} "
-                    f"with {len(batch)} proxies."
-                )
-
-                message_id = (
-                    self.sender.send_proxies_batch(
-                        batch
-                    )
-                )
+                message_id = self.sender.send_proxies_batch(batch)
 
                 if message_id:
+                    original_proxies = []
 
-                    batch_proxies = [
-                        proxy
-                        for proxy, _
-                        in batch
-                    ]
-
-                    mark_as_sent_batch(
-                        batch_proxies
-                    )
-
-                    for proxy in batch_proxies:
-
-                        self.tg_ext.sent_hashes.add(
-                            hashlib.md5(
-                                proxy.encode(
-                                    "utf-8"
+                    for proxy, proxy_type in batch:
+                        if proxy_type == "SOCKS5":
+                            if proxy.startswith("tg://socks?"):
+                                params = parse_qs(
+                                    urlparse(proxy).query
                                 )
-                            ).hexdigest()
-                        )
 
-                        self.site_ext.sent_hashes.add(
-                            hashlib.md5(
-                                proxy.encode(
-                                    "utf-8"
-                                )
-                            ).hexdigest()
-                        )
+                                server = params.get("server", [""])[0]
+                                port = params.get("port", [""])[0]
 
-                    sent_count += len(
-                        batch_proxies
-                    )
+                                if server and port:
+                                    original_proxies.append(
+                                        f"{server}:{port}"
+                                    )
+                                    continue
+
+                        original_proxies.append(proxy)
+
+                    mark_as_sent_batch(original_proxies)
+
+                    for proxy in original_proxies:
+                        proxy_hash = hashlib.md5(
+                            proxy.encode("utf-8")
+                        ).hexdigest()
+
+                        self.tg_ext.sent_hashes.add(proxy_hash)
+                        self.site_ext.sent_hashes.add(proxy_hash)
+
+                    sent_count += len(batch)
 
                     logger.info(
-                        f"Inline batch {batch_number} "
-                        f"sent and committed successfully: "
+                        f"Inline batch {batch_number} sent successfully: "
                         f"{message_id}"
                     )
 
                 else:
-
                     logger.error(
                         f"Inline batch {batch_number} failed."
                     )
 
                 await asyncio.sleep(1)
 
-        if http_list:
+        text_groups = [
+            (http_list, "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈"),
+            (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈"),
+            (socks4_list, "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈")
+        ]
 
-            if self.sender.send_proxies_text(
-                http_list,
-                "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈"
-            ):
+        for proxy_list, title in text_groups:
+            if not proxy_list:
+                continue
 
-                mark_as_sent_batch(http_list)
+            if self.sender.send_proxies_text(proxy_list, title):
+                mark_as_sent_batch(proxy_list)
 
-                for proxy in http_list:
-                    self.site_ext.sent_hashes.add(
-                        hashlib.md5(
-                            proxy.encode("utf-8")
-                        ).hexdigest()
-                    )
+                for proxy in proxy_list:
+                    proxy_hash = hashlib.md5(
+                        proxy.encode("utf-8")
+                    ).hexdigest()
 
-                sent_count += len(http_list)
+                    self.site_ext.sent_hashes.add(proxy_hash)
 
-        if https_list:
-
-            if self.sender.send_proxies_text(
-                https_list,
-                "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈"
-            ):
-
-                mark_as_sent_batch(https_list)
-
-                for proxy in https_list:
-                    self.site_ext.sent_hashes.add(
-                        hashlib.md5(
-                            proxy.encode("utf-8")
-                        ).hexdigest()
-                    )
-
-                sent_count += len(https_list)
-
-        if socks4_list:
-
-            if self.sender.send_proxies_text(
-                socks4_list,
-                "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈"
-            ):
-
-                mark_as_sent_batch(socks4_list)
-
-                for proxy in socks4_list:
-                    self.site_ext.sent_hashes.add(
-                        hashlib.md5(
-                            proxy.encode("utf-8")
-                        ).hexdigest()
-                    )
-
-                sent_count += len(socks4_list)
+                sent_count += len(proxy_list)
 
         if sent_count > 0:
-
             self.sender.send_sticker()
 
             logger.info(
-                f"Run completed successfully. "
-                f"Sent: {sent_count} proxies."
+                f"Run completed successfully. Sent: {sent_count} proxies."
             )
 
         else:
-
             logger.warning(
                 "No proxy batch was sent successfully."
             )

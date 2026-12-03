@@ -832,6 +832,9 @@ class SiteProxyExtractor:
             if value in {"ir", "iran", "islamic republic of iran"}:
                 return True
 
+            if value.startswith("iran"):
+                return True
+
             return "🇮🇷" in text
 
         def find_header_indexes(rows):
@@ -981,9 +984,15 @@ class SiteProxyExtractor:
                 )
 
                 if protocol_match:
-                    actual_type = self.detect_protocol(
-                        BeautifulSoup(chunk, "html.parser")
-                    )
+                    detected = re.sub(r"[^a-z0-9]+", " ", protocol_match.group(0).lower())
+                    if re.search(r"\bsocks\s*5\b|\bsocks5\b", detected):
+                        actual_type = "SOCKS5"
+                    elif re.search(r"\bsocks\s*4\b|\bsocks4\b", detected):
+                        actual_type = "SOCKS4"
+                    elif re.search(r"\bhttps\b", detected):
+                        actual_type = "HTTPS"
+                    elif re.search(r"\bhttp\b", detected):
+                        actual_type = "HTTP"
 
                 if actual_type not in valid_types:
                     actual_type = configured_type

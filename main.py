@@ -117,6 +117,15 @@ WEBPROXY_PREFIXES = (
     "tg://webproxy?",
 )
 
+TEXT_FOOTER = (
+    "\n\n⚠️<b>برای تست و بررسی پروکسی‌های HTTP, HTTPS, SOCKS4 "
+    "از ابزارهای پین‌شده در کانال استفاده کنید.</b>"
+    "\n\n➖➖➖➖➖➖➖➖"
+    "\n<blockquote>@AristaProxy</blockquote>"
+    "\n➖➖➖➖➖➖➖➖"
+    "\n#Arista #پروکسی #proxy #MTProto #SOCKS5 #WebProxy"
+)
+
 
 def get_scan_date():
     return datetime.now(timezone.utc).date()
@@ -2112,7 +2121,6 @@ class TelegramSender:
 ✅ برای اتصال به پروکسی‌های MTProto، SOCKS5 و WEB Proxy از دکمه‌های زیر استفاده کنید.
 
 ➖➖➖➖➖➖➖➖
-
 <blockquote>@AristaProxy</blockquote>
 ➖➖➖➖➖➖➖➖
 #Arista #پروکسی #proxy #MTProto #SOCKS5 #WebProxy
@@ -2171,6 +2179,7 @@ class TelegramSender:
                 f"<blockquote expandable>"
                 f"<code>{ips_text}</code>"
                 f"</blockquote>"
+                f"{TEXT_FOOTER}"
             )
 
             if not self.send_message(msg):
@@ -2212,11 +2221,11 @@ class ProxyScheduler:
             self.site_ext.collect_all_site_proxies()
         )
 
-        site_socks5 = [
-            (p, "SOCKS5")
-            for p, t in site_proxies
-            if t == "SOCKS5"
-        ]
+        site_socks5 = []
+        for p, t in site_proxies:
+            if t == "SOCKS5":
+                normalized = self.tg_ext.normalize_proxy(p)
+                site_socks5.append((normalized, "SOCKS5"))
 
         all_inline_proxies = (
             tg_proxies + site_socks5
@@ -2348,7 +2357,7 @@ class ProxyScheduler:
 
             if self.sender.send_proxies_text(
                 http_list,
-                "🌐 HTTP Proxy"
+                "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈"
             ):
 
                 mark_as_sent_batch(http_list)
@@ -2366,7 +2375,7 @@ class ProxyScheduler:
 
             if self.sender.send_proxies_text(
                 https_list,
-                "🔒 HTTPS Proxy"
+                "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈"
             ):
 
                 mark_as_sent_batch(https_list)
@@ -2384,7 +2393,7 @@ class ProxyScheduler:
 
             if self.sender.send_proxies_text(
                 socks4_list,
-                "🧦 SOCKS4 Proxy"
+                "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈"
             ):
 
                 mark_as_sent_batch(socks4_list)

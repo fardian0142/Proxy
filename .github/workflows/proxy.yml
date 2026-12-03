@@ -36,6 +36,8 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          TELEGRAM_CHANNELS: ${{ secrets.TELEGRAM_CHANNELS }}
+          PROXY_SITES: ${{ secrets.PROXY_SITES }}
 
       - name: Send update trigger to worker
         run: |

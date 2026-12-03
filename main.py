@@ -810,58 +810,112 @@ class SiteProxyExtractor:
                 proxies.append(key)
         return proxies
 
-    def parse_general_html(self, html_text: str) -> List[Tuple[str, str]]:
+    def parse_general_html(self, html_text: str, default_type: str = "TABLE") -> List[Tuple[str, str]]:
         soup = BeautifulSoup(html_text, "html.parser")
         proxies = []
         seen = set()
         valid_types = {"HTTP", "HTTPS", "SOCKS4", "SOCKS5"}
-        iran_keywords = {"iran", "ir", "islamic republic of iran", "🇮🇷"}
+
+        configured_type = (default_type or "").strip().upper()
+        if configured_type in {"", "TABLE", "AUTO", "AUTODETECT"}:
+            configured_type = None
+        elif configured_type not in valid_types:
+            configured_type = None
 
         def is_iran(text):
-            if not text: return True
-            t = text.lower()
-            return any(k in t for k in iran_keywords)
+            if not text:
+                return True
+
+            value = re.sub(r"\s+", " ", text.strip().lower())
+            value = value.replace("_", " ").replace("-", " ")
+
+            if value in {"ir", "iran", "islamic republic of iran"}:
+                return True
+
+            return "🇮🇷" in text
 
         def find_header_indexes(rows):
             best_indexes = None
             best_score = 0
             best_row_index = -1
+
             for row_index, row in enumerate(rows[:6]):
                 cells = row.find_all(["th", "td"], recursive=False)
                 if not cells:
                     continue
-                headers = [self.normalize_header(c.get_text(" ", strip=True)) for c in cells]
-                indexes = {"ip": None, "port": None, "protocol": None, "country": None}
+
+                headers = [
+                    self.normalize_header(cell.get_text(" ", strip=True))
+                    for cell in cells
+                ]
+
+                indexes = {
+                    "ip": None,
+                    "port": None,
+                    "protocol": None,
+                    "country": None
+                }
+
                 for index, header in enumerate(headers):
-                    if indexes["ip"] is None and (header in {"ip", "proxy ip", "ip address", "proxy address"} or "ip address" in header or "proxy ip" in header or header in {"host", "hostname", "proxy host"}):
+                    if indexes["ip"] is None and (
+                        header in {"ip", "proxy ip", "ip address", "proxy address", "host", "hostname", "proxy host"}
+                        or "ip address" in header
+                        or "proxy ip" in header
+                    ):
                         indexes["ip"] = index
-                    if indexes["port"] is None and (header == "port" or header == "proxy port" or header.endswith(" port")):
+
+                    if indexes["port"] is None and (
+                        header == "port"
+                        or header == "proxy port"
+                        or header.endswith(" port")
+                    ):
                         indexes["port"] = index
-                    if indexes["protocol"] is None and (header in {"protocol", "protocols", "proxy protocol", "type", "proxy type"} or "protocol" in header):
+
+                    if indexes["protocol"] is None and (
+                        header in {"protocol", "protocols", "proxy protocol", "type", "proxy type"}
+                        or "protocol" in header
+                    ):
                         indexes["protocol"] = index
-                    if indexes["country"] is None and (header == "country" or "country" in header):
+
+                    if indexes["country"] is None and (
+                        header == "country" or "country" in header
+                    ):
                         indexes["country"] = index
 
-                score = (int(indexes["ip"] is not None) * 3 + int(indexes["port"] is not None) * 3 + int(indexes["protocol"] is not None) * 2)
+                score = (
+                    int(indexes["ip"] is not None) * 3
+                    + int(indexes["port"] is not None) * 3
+                    + int(indexes["protocol"] is not None) * 2
+                )
+
                 if score > best_score:
                     best_score = score
                     best_indexes = indexes
                     best_row_index = row_index
+
             if best_indexes and best_indexes["ip"] is not None and best_indexes["port"] is not None:
                 return best_indexes, best_row_index
+
             return None, -1
 
         for table in soup.find_all("table"):
             rows = table.find_all("tr")
             if not rows:
                 continue
+
             indexes, header_row_index = find_header_indexes(rows)
             if indexes is None:
                 continue
+
             for row in rows[header_row_index + 1:]:
                 cells = row.find_all(["td", "th"], recursive=False)
-                if not cells: continue
-                ip_idx, port_idx, proto_idx, country_idx = indexes["ip"], indexes["port"], indexes["protocol"], indexes["country"]
+                if not cells:
+                    continue
+
+                ip_idx = indexes["ip"]
+                port_idx = indexes["port"]
+                proto_idx = indexes["protocol"]
+                country_idx = indexes["country"]
 
                 if country_idx is not None and country_idx < len(cells):
                     country_text = cells[country_idx].get_text(" ", strip=True)
@@ -870,12 +924,16 @@ class SiteProxyExtractor:
 
                 if ip_idx >= len(cells) or port_idx >= len(cells):
                     continue
+
                 ip_value = cells[ip_idx].get_text(" ", strip=True)
                 port_value = cells[port_idx].get_text(" ", strip=True)
+
                 proxy = self.extract_valid_ip_port(ip_value, port_value)
-                if not proxy: continue
+                if not proxy:
+                    continue
 
                 actual_type = None
+
                 if proto_idx is not None and proto_idx < len(cells):
                     actual_type = self.detect_protocol(cells[proto_idx])
 
@@ -883,32 +941,62 @@ class SiteProxyExtractor:
                     actual_type = self.detect_protocol(row)
 
                 if actual_type not in valid_types:
+                    actual_type = configured_type
+
+                if actual_type not in valid_types:
                     continue
+
                 key = (proxy, actual_type)
+
                 if key not in seen:
                     seen.add(key)
                     proxies.append(key)
 
         if not proxies:
-            text_content = soup.get_text(" ")
-            matches = re.findall(rf"(?<![\d.])({IPV4_FULL})\s*:\s*(\d{{1,5}})(?!\d)", text_content)
-            for ip, port in matches:
+            text_content = soup.get_text(" ", strip=True)
+
+            matches = re.finditer(
+                rf"(?<![\d.])({IPV4_FULL})\s*:\s*(\d{{1,5}})(?!\d)",
+                text_content
+            )
+
+            for match in matches:
+                ip, port = match.groups()
+
                 proxy = self.extract_valid_ip_port(ip, port)
-                if not proxy: continue
-                start_idx = text_content.find(f"{ip}:{port}")
-                chunk = text_content[max(0, start_idx-50):start_idx+100]
-                if not is_iran(chunk) and len(CHANNELS) > 0:
-                    pass
-                p_type = None
-                for pt in valid_types:
-                    if pt in chunk.upper():
-                        p_type = pt
-                        break
-                if p_type:
-                    key = (proxy, p_type)
-                    if key not in seen:
-                        seen.add(key)
-                        proxies.append(key)
+                if not proxy:
+                    continue
+
+                chunk = text_content[
+                    max(0, match.start() - 80):
+                    match.end() + 120
+                ]
+
+                actual_type = None
+
+                protocol_match = re.search(
+                    r"\bsocks\s*5\b|\bsocks5\b|\bsocks\s*4\b|\bsocks4\b|\bhttps\b|\bhttp\b",
+                    chunk,
+                    re.IGNORECASE
+                )
+
+                if protocol_match:
+                    actual_type = self.detect_protocol(
+                        BeautifulSoup(chunk, "html.parser")
+                    )
+
+                if actual_type not in valid_types:
+                    actual_type = configured_type
+
+                if actual_type not in valid_types:
+                    continue
+
+                key = (proxy, actual_type)
+
+                if key not in seen:
+                    seen.add(key)
+                    proxies.append(key)
+
         return proxies
 
     def extract_from_site(self, url: str, default_type: str) -> List[Tuple[str, str]]:
@@ -921,8 +1009,12 @@ class SiteProxyExtractor:
         current_url = url
         pages_processed = 0
 
+        original_domain = urlparse(url).netloc.lower()
+        original_domain = original_domain.removeprefix("www.")
+
         while current_url and pages_processed < MAX_SITE_PAGES:
             html_text = self.fetch_page(current_url)
+
             if not html_text:
                 if pages_processed == 0:
                     failure_count = record_channel_failure(url)
@@ -931,29 +1023,47 @@ class SiteProxyExtractor:
                 break
 
             pages_processed += 1
+
             try:
-                if "spys.one" in current_url.lower():
+                if "spys.one" in urlparse(current_url).netloc.lower():
                     proxies = self.parse_spys_one(html_text)
                 else:
-                    proxies = self.parse_general_html(html_text)
+                    proxies = self.parse_general_html(html_text, default_type)
 
-                for p in proxies:
-                    if p not in seen:
-                        seen.add(p)
-                        all_proxies.append(p)
+                for proxy in proxies:
+                    if proxy not in seen:
+                        seen.add(proxy)
+                        all_proxies.append(proxy)
 
                 soup = BeautifulSoup(html_text, "html.parser")
                 next_link = None
-                for a in soup.find_all("a", href=True):
-                    text = a.get_text(" ", strip=True).lower()
-                    if "next" in text or "load more" in text or ">>" in text or "→" in text:
-                        next_link = urljoin(current_url, a["href"])
+
+                for anchor in soup.find_all("a", href=True):
+                    link_text = anchor.get_text(" ", strip=True).lower()
+                    href = urljoin(current_url, anchor["href"].strip())
+
+                    if not any(
+                        marker in link_text
+                        for marker in ("next", "load more", ">>", "→")
+                    ):
+                        continue
+
+                    parsed_link = urlparse(href)
+                    link_domain = parsed_link.netloc.lower().removeprefix("www.")
+
+                    if (
+                        parsed_link.scheme in {"http", "https"}
+                        and link_domain == original_domain
+                        and href != current_url
+                    ):
+                        next_link = href
                         break
 
-                if next_link and next_link != current_url:
-                    current_url = next_link
-                else:
+                if not next_link:
                     break
+
+                current_url = next_link
+                time.sleep(0.5)
 
             except Exception as e:
                 logger.error(f"Site extraction failed for {current_url}: {e}")
@@ -962,7 +1072,12 @@ class SiteProxyExtractor:
         if pages_processed > 0:
             remove_from_dead_cache(url)
             self.dead_cache.discard(url)
-            logger.info(f"Site parsed: {url} -> {len(all_proxies)} proxies (pages={pages_processed})")
+
+            logger.info(
+                f"Site parsed: {url} -> {len(all_proxies)} proxies "
+                f"(pages={pages_processed})"
+            )
+
         return all_proxies
 
     def collect_all_site_proxies(self) -> List[Tuple[str, str]]:

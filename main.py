@@ -2371,7 +2371,7 @@ class SiteProxyExtractor:
         if not original_path.endswith("/"):
             original_path += "/"
 
-        api_site = "proxyscrape.com" in original_domain
+        api_site = original_domain == "api.proxyscrape.com"
 
         if "proxyspace.pro" in original_domain:
             parsed_url = urlparse(url)

@@ -31,10 +31,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Debug sites
-        run: python debug_sites.py
+      - name: Run proxy extractor
+        run: python main.py
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           TELEGRAM_CHANNELS: ${{ secrets.TELEGRAM_CHANNELS }}
           PROXY_SITES: ${{ secrets.PROXY_SITES }}
+
+      - name: Send update trigger to worker
+        run: |
+          curl -X POST ${{ secrets.WORKER_URL }} \
+            -H "Content-Type: application/json" \
+            -d '{"action":"update_repo"}'
+
+      - name: Save database cache
+        uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: sent_proxies.db
+          key: sent-proxies-db-${{ github.run_id }}

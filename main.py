@@ -87,7 +87,11 @@ REQUEST_RETRIES = 2
 
 DB_PATH = "sent_proxies.db"
 
-STICKER_ID = "CAACAgQAAxkBAAFQIL5qZXtiZQTtLDIR56wqlUYO_JqmZgACvBsAAl2aMFOFxfprKF6fCz0E"
+STICKER_CHANNELS = "CAACAgQAAxkBAAFYxoVrEveobLeQ1CgUHpWgns7nT4VYGAACZiMAAk1DmFB58LWJltcngj0E"
+STICKER_HTTP = "CAACAgQAAxkBAAFYxqFrEvlYUBEFsJNxedqxq2xRsWb8LgAC5yIAAksTmFAzuOLbrZRcPz0E"
+STICKER_HTTPS = "CAACAgQAAxkBAAFYxqVrEvnysI0v77pmiUEtcWzhCITtygACKSIAAqeumVBio6FfxYbxtz0E"
+STICKER_SOCKS4 = "CAACAgQAAxkBAAFYxqlrEvo2zJZ6qaX0ycD-5hkSEtxT6wAClx4AAg_CmVB2WARXLKwH9T0E"
+STICKER_SOCKS5 = "CAACAgQAAxkBAAFYxqtrEvp53F2qfpWT8dW2C7pEFlxxXwACVDsAAp3CmVBUMsJ_tYZj_D0E"
 
 WEBPROXY_PREFIXES = (
     "https://t.me/webproxy?",
@@ -2866,12 +2870,12 @@ class TelegramSender:
 
             return None
 
-    def send_sticker(self) -> Optional[int]:
+    def send_sticker(self, sticker_id: str) -> Optional[int]:
         result = self._request(
             "sendSticker",
             {
                 "chat_id": self.chat_id,
-                "sticker": STICKER_ID
+                "sticker": sticker_id
             }
         )
 
@@ -2879,13 +2883,13 @@ class TelegramSender:
             message_id = result["result"]["message_id"]
 
             logger.info(
-                f"Logo sticker sent successfully: {message_id}"
+                f"Sticker sent successfully: {message_id}"
             )
 
             return message_id
 
         logger.warning(
-            "Failed to send logo sticker."
+            f"Failed to send sticker: {sticker_id}"
         )
 
         return None
@@ -3122,6 +3126,9 @@ class ProxyScheduler:
                 f"in {total_batches} batches."
             )
 
+            self.sender.send_sticker(STICKER_CHANNELS)
+            await asyncio.sleep(0.5)
+
             for index in range(
                 0,
                 len(all_inline_proxies),
@@ -3181,28 +3188,35 @@ class ProxyScheduler:
             (
                 http_list,
                 "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈",
-                "HTTP"
+                "HTTP",
+                STICKER_HTTP
             ),
             (
                 https_list,
                 "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈",
-                "HTTPS"
+                "HTTPS",
+                STICKER_HTTPS
             ),
             (
                 socks4_list,
                 "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈",
-                "SOCKS4"
+                "SOCKS4",
+                STICKER_SOCKS4
             ),
             (
                 socks5_list,
                 "🧦 🆂🅾️🅲🅺🆂5⃣ 🅿️🆁🅾️🆇🆈",
-                "SOCKS5"
+                "SOCKS5",
+                STICKER_SOCKS5
             )
         ]
 
-        for proxy_list, title, proxy_type in text_groups:
+        for proxy_list, title, proxy_type, sticker_id in text_groups:
             if not proxy_list:
                 continue
+
+            self.sender.send_sticker(sticker_id)
+            await asyncio.sleep(0.5)
 
             successful = self.sender.send_proxies_text(
                 proxy_list,
@@ -3236,8 +3250,6 @@ class ProxyScheduler:
                 sent_count += len(successful)
 
         if sent_count > 0:
-            self.sender.send_sticker()
-
             logger.info(
                 f"Run completed successfully. "
                 f"Sent: {sent_count} proxies."

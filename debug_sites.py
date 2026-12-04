@@ -1,3 +1,4 @@
+import base64
 import logging
 
 import main
@@ -12,38 +13,25 @@ DEBUG_SITES = [
 ]
 
 
-def dump_cell(cell, index):
-    if cell is None:
-        print(f"    [cell {index}] None")
-        return
+def try_decode_data_p(value):
+    if not value:
+        return None
 
-    text = cell.get_text(" ", strip=True)
+    try:
+        decoded = base64.b64decode(value).decode("utf-8", errors="replace")
+    except Exception:
+        return None
 
-    attrs = {
-        k: v
-        for k, v in cell.attrs.items()
-        if k not in ("class", "style")
+    reversed_str = decoded[::-1]
+
+    return {
+        "raw": value,
+        "decoded": decoded,
+        "reversed": reversed_str,
     }
 
-    print(f"    [cell {index}] tag={cell.name} text={text!r}")
-    print(f"        attrs={attrs}")
 
-    for tag in cell.find_all(True):
-        tag_attrs = {
-            k: v
-            for k, v in tag.attrs.items()
-            if k not in ("class", "style")
-        }
-
-        tag_text = tag.get_text(" ", strip=True)
-
-        print(
-            f"        <{tag.name}> text={tag_text!r} "
-            f"attrs={tag_attrs}"
-        )
-
-
-def debug_site(ext, url, default_type):
+def debug_site(ext, url):
     print("\n" + "=" * 80)
     print(f"SITE: {url}")
     print("=" * 80)
@@ -57,51 +45,53 @@ def debug_site(ext, url, default_type):
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(html, "html.parser")
-
     tables = soup.find_all("table")
     print(f"  tables_found={len(tables)}")
 
     for table_index, table in enumerate(tables):
         rows = [
-            row
-            for row in table.find_all("tr")
+            row for row in table.find_all("tr")
             if row.find_parent("table") is table
         ]
-
         print(f"\n  TABLE #{table_index}: rows={len(rows)}")
 
-        if not rows:
-            continue
-
-        for row_index, row in enumerate(rows[:4]):
+        for row_index, row in enumerate(rows[:3]):
             cells = row.find_all(["td", "th"], recursive=False)
-
             print(f"\n  ROW #{row_index}: cells={len(cells)}")
 
             for cell_index, cell in enumerate(cells):
-                dump_cell(cell, cell_index)
+                text = cell.get_text(" ", strip=True)
+                print(f"    [cell {cell_index}] text={text!r}")
 
-        proxies = ext.parse_general_html(html, default_type)
+                for span in cell.find_all("span"):
+                    data_p = span.get("data-p")
+                    if data_p:
+                        decoded = try_decode_data_p(data_p)
+                        if decoded:
+                            print(f"        data-p raw={decoded['raw']}")
+                            print(f"        data-p decoded={decoded['decoded']!r}")
+                            print(f"        data-p reversed={decoded['reversed']!r}")
+
+                for tag in cell.find_all(True):
+                    for attr in ("data-ip", "data-port", "data-proxy",
+                                 "data-endpoint", "data-host", "href"):
+                        v = tag.get(attr)
+                        if v:
+                            print(f"        {tag.name}.{attr}={v!r}")
+
+        proxies = ext.parse_general_html(html, "TABLE")
         print(f"\n  parse_general_html -> {len(proxies)} proxies")
-
-        if proxies:
-            for p in proxies[:10]:
-                print(f"    {p}")
 
         break
 
 
 def main_debug():
     main.init_db()
-
     ext = main.SiteProxyExtractor()
 
     for url in DEBUG_SITES:
-        configured = "TABLE"
-
         try:
-            debug_site(ext, url, configured)
-
+            debug_site(ext, url)
         except Exception as e:
             logger.exception(f"FAILED for {url}: {e}")
 

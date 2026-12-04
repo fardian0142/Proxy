@@ -23,6 +23,8 @@ jobs:
 
       - name: Run website debugger
         run: python debug_sites.py
+        env:
+          PROXY_SITES: ${{ secrets.PROXY_SITES }}
 
       - name: Upload debug reports
         if: always()

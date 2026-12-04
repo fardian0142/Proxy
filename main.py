@@ -1,3 +1,4 @@
+
 import requests
 import re
 import json
@@ -97,7 +98,7 @@ WEBPROXY_PREFIXES = (
 )
 
 TEXT_FOOTER = (
-    "\n\n⚠️<b>برای تست و بررسی پروکسی‌های HTTP, HTTPS, SOCKS4 "
+    "\n\n⚠️<b>برای تست و بررسی پروکسی‌های HTTP, HTTPS, SOCKS4 و SOCKS5 "
     "از ابزارهای پین‌شده در کانال استفاده کنید.</b>"
     "\n\n➖➖➖➖➖➖➖➖"
     "\n<blockquote>@AristaProxy</blockquote>"
@@ -2770,7 +2771,7 @@ class TelegramSender:
         return (
             "🅿🆁🅾🆇🆈\n\n"
             "🛜 پروکسی‌های جدید.\n"
-            "✅ برای اتصال به پروکسی‌های MTProto، SOCKS5 و WEB Proxy از دکمه‌های زیر استفاده کنید.\n\n"
+            "✅ برای اتصال به پروکسی‌های تلگرامی MTProto، SOCKS5 و WEB Proxy از دکمه‌های زیر استفاده کنید.\n\n"
             "➖➖➖➖➖➖➖➖\n"
             "<blockquote>@AristaProxy</blockquote>\n"
             "➖➖➖➖➖➖➖➖\n"
@@ -2869,43 +2870,10 @@ class ProxyScheduler:
 
         site_proxies = self.site_ext.collect_all_site_proxies()
 
-        site_socks5 = []
-        site_socks5_originals = {}
-
-        for proxy, proxy_type in site_proxies:
-            if proxy_type != "SOCKS5":
-                continue
-
-            try:
-                ip, port = proxy.rsplit(":", 1)
-
-                if (
-                    self.tg_ext.validate_ipv4(ip)
-                    and self.tg_ext.validate_port(port)
-                ):
-                    normalized = (
-                        "tg://socks?"
-                        + urlencode({
-                            "server": ip,
-                            "port": port
-                        })
-                    )
-
-                    site_socks5.append(
-                        (normalized, "SOCKS5")
-                    )
-
-                    site_socks5_originals[normalized] = proxy
-
-            except ValueError:
-                pass
-
         all_inline_proxies = []
         inline_seen = set()
 
-        for proxy, proxy_type in (
-            tg_proxies + site_socks5
-        ):
+        for proxy, proxy_type in tg_proxies:
             key = (
                 proxy,
                 proxy_type
@@ -2921,21 +2889,27 @@ class ProxyScheduler:
             )
 
         http_list = [
-            p
-            for p, t in site_proxies
-            if t == "HTTP"
+            proxy
+            for proxy, proxy_type in site_proxies
+            if proxy_type == "HTTP"
         ]
 
         https_list = [
-            p
-            for p, t in site_proxies
-            if t == "HTTPS"
+            proxy
+            for proxy, proxy_type in site_proxies
+            if proxy_type == "HTTPS"
         ]
 
         socks4_list = [
-            p
-            for p, t in site_proxies
-            if t == "SOCKS4"
+            proxy
+            for proxy, proxy_type in site_proxies
+            if proxy_type == "SOCKS4"
+        ]
+
+        socks5_list = [
+            proxy
+            for proxy, proxy_type in site_proxies
+            if proxy_type == "SOCKS5"
         ]
 
         if not all_inline_proxies and not site_proxies:
@@ -2955,7 +2929,7 @@ class ProxyScheduler:
             ) // MAX_PROXIES_PER_POST
 
             logger.info(
-                f"Sending {len(all_inline_proxies)} inline proxies "
+                f"Sending {len(all_inline_proxies)} Telegram inline proxies "
                 f"in {total_batches} batches."
             )
 
@@ -2977,27 +2951,10 @@ class ProxyScheduler:
                 )
 
                 if message_id:
-                    sent_records = []
-
-                    for proxy, proxy_type in batch:
-                        if (
-                            proxy_type == "SOCKS5"
-                            and proxy in site_socks5_originals
-                        ):
-                            sent_records.append(
-                                (
-                                    site_socks5_originals[proxy],
-                                    "SOCKS5"
-                                )
-                            )
-
-                        else:
-                            sent_records.append(
-                                (
-                                    proxy,
-                                    proxy_type
-                                )
-                            )
+                    sent_records = [
+                        (proxy, proxy_type)
+                        for proxy, proxy_type in batch
+                    ]
 
                     mark_as_sent_batch(
                         sent_records
@@ -3020,13 +2977,13 @@ class ProxyScheduler:
                     sent_count += len(batch)
 
                     logger.info(
-                        f"Inline batch {batch_number} "
+                        f"Telegram inline batch {batch_number} "
                         f"sent successfully: {message_id}"
                     )
 
                 else:
                     logger.error(
-                        f"Inline batch {batch_number} failed."
+                        f"Telegram inline batch {batch_number} failed."
                     )
 
                 await asyncio.sleep(1)
@@ -3046,6 +3003,11 @@ class ProxyScheduler:
                 socks4_list,
                 "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈",
                 "SOCKS4"
+            ),
+            (
+                socks5_list,
+                "🧦 🆂🅾️🅲🅺🆂5⃣ 🅿️🆁🅾️🆇🆈",
+                "SOCKS5"
             )
         ]
 
@@ -3075,6 +3037,10 @@ class ProxyScheduler:
                     )
 
                     self.site_ext.sent_hashes.add(
+                        proxy_hash
+                    )
+
+                    self.tg_ext.sent_hashes.add(
                         proxy_hash
                     )
 

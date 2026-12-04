@@ -22,9 +22,6 @@ jobs:
           restore-keys: |
             sent-proxies-db-
 
-      - name: Release site cache
-        run: python release_site_cache.py
-
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
@@ -34,23 +31,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run proxy extractor
-        run: python main.py
+      - name: Debug sites
+        run: python debug_sites.py
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           TELEGRAM_CHANNELS: ${{ secrets.TELEGRAM_CHANNELS }}
           PROXY_SITES: ${{ secrets.PROXY_SITES }}
-
-      - name: Save database cache
-        uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: sent_proxies.db
-          key: sent-proxies-db-${{ github.run_id }}
-
-      - name: Send update trigger to worker
-        run: |
-          curl -X POST ${{ secrets.WORKER_URL }} \
-            -H "Content-Type: application/json" \
-            -d '{"action":"update_repo"}'

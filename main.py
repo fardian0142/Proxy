@@ -1,10 +1,10 @@
-
 import requests
 import re
 import json
 import hashlib
 import time
 import os
+import base64
 import asyncio
 import sqlite3
 import logging
@@ -1230,6 +1230,36 @@ class SiteProxyExtractor:
         return f"{ip_value}:{port}"
 
     @staticmethod
+    def decode_data_p(value: str) -> Optional[str]:
+        if not value:
+            return None
+
+        try:
+            decoded = base64.b64decode(value).decode(
+                "utf-8",
+                errors="replace"
+            )
+        except Exception:
+            return None
+
+        reversed_str = decoded[::-1]
+
+        match = re.fullmatch(
+            rf"({IPV4_FULL}):(\d{{1,5}})",
+            reversed_str
+        )
+
+        if not match:
+            return None
+
+        ip, port = match.groups()
+
+        return SiteProxyExtractor.extract_valid_ip_port(
+            ip,
+            port
+        )
+
+    @staticmethod
     def extract_endpoint_from_cell(cell) -> Optional[str]:
         if cell is None:
             return None
@@ -1245,6 +1275,7 @@ class SiteProxyExtractor:
             cell.get("aria-label", ""),
             cell.get("data-proxy", ""),
             cell.get("data-endpoint", ""),
+            cell.get("data-p", ""),
             cell.get("value", "")
         ]
 
@@ -1270,6 +1301,17 @@ class SiteProxyExtractor:
                 return proxy
 
         elements = [cell] + cell.find_all(True)
+
+        for element in elements:
+            data_p_value = element.get("data-p")
+
+            if data_p_value:
+                proxy = SiteProxyExtractor.decode_data_p(
+                    str(data_p_value)
+                )
+
+                if proxy:
+                    return proxy
 
         for element in elements:
             ip_value = element.get("data-ip")

@@ -1521,8 +1521,8 @@ class SiteProxyExtractor:
         }
 
         lines = [
-            line.strip()
-            for line in html_text.splitlines()
+            line.strip().strip("\"' ,;")
+            for line in html_text.lstrip("\ufeff").splitlines()
             if line.strip()
         ]
 
@@ -1534,57 +1534,66 @@ class SiteProxyExtractor:
         )
 
         for line in lines:
-            match = re.fullmatch(
-                r"(?i)(socks4|socks5|http|https)://(\d+\.\d+\.\d+\.\d+):(\d+)",
+            if not line:
+                continue
+
+            match = re.match(
+                r"(?i)^(https?|socks4|socks5)://",
                 line
             )
 
             if not match:
-                match = re.fullmatch(
-                    r"(?i)(socks4|socks5|http|https)://.*?@?(\d+\.\d+\.\d+\.\d+):(\d+)",
+                endpoint_match = re.fullmatch(
+                    rf"({IPV4_FULL}):(\d{{1,5}})",
                     line
                 )
 
-            if match:
-                proto, ip, port = match.groups()
-
-                proxy = self.extract_valid_ip_port(
-                    ip,
-                    port
-                )
-
-                if proxy:
-                    actual_type = proto.upper()
-
-                    if actual_type in valid_types:
-                        key = (
-                            proxy,
-                            actual_type
-                        )
-
-                        if key not in seen:
-                            seen.add(key)
-                            proxies.append(key)
+                if endpoint_match:
+                    logger.warning(
+                        f"ProxyScrape endpoint without protocol: {line}"
+                    )
 
                 continue
 
-            match = re.fullmatch(
-                r"(\d+\.\d+\.\d+\.\d+):(\d+)",
-                line
-            )
+            try:
+                parsed = urlparse(line)
 
-            if match:
-                ip, port = match.groups()
+                actual_type = parsed.scheme.upper()
+
+                if actual_type not in valid_types:
+                    continue
+
+                ip = parsed.hostname
+                port = parsed.port
+
+                if not ip or port is None:
+                    continue
 
                 proxy = self.extract_valid_ip_port(
                     ip,
-                    port
+                    str(port)
                 )
 
-                if proxy:
-                    logger.warning(
-                        f"ProxyScrape returned endpoint without protocol: {proxy}"
-                    )
+                if not proxy:
+                    continue
+
+                key = (
+                    proxy,
+                    actual_type
+                )
+
+                if key not in seen:
+                    seen.add(key)
+                    proxies.append(key)
+
+            except (ValueError, TypeError):
+                logger.debug(
+                    f"Invalid ProxyScrape entry: {line}"
+                )
+
+        logger.info(
+            f"ProxyScrape parsed -> {len(proxies)} valid proxies"
+        )
 
         return proxies
 
@@ -1599,24 +1608,28 @@ class SiteProxyExtractor:
         if not text:
             return proxies
 
-        proxy_type = (proxy_type or "").strip().upper()
+        proxy_type = (
+            proxy_type or ""
+        ).strip().upper()
 
-        if proxy_type not in {
+        valid_types = {
             "HTTP",
             "HTTPS",
             "SOCKS4",
             "SOCKS5"
-        }:
+        }
+
+        if proxy_type not in valid_types:
             return proxies
 
         pattern = re.compile(
             rf"^\s*({IPV4_FULL})\s*:\s*(\d{{1,5}})\s*$"
         )
 
-        for line in text.splitlines():
+        for line in text.lstrip("\ufeff").splitlines():
             line = line.strip()
 
-            if not line:
+            if not line or line.startswith("#"):
                 continue
 
             match = pattern.fullmatch(line)
@@ -1637,9 +1650,11 @@ class SiteProxyExtractor:
                 proxy_type
             )
 
-            if key not in seen:
-                seen.add(key)
-                proxies.append(key)
+            if key in seen:
+                continue
+
+            seen.add(key)
+            proxies.append(key)
 
         logger.debug(
             f"ProxySpace {proxy_type} -> "
@@ -1656,7 +1671,10 @@ class SiteProxyExtractor:
         if not html_text:
             return []
 
-        soup = BeautifulSoup(html_text, "html.parser")
+        soup = BeautifulSoup(
+            html_text,
+            "html.parser"
+        )
 
         proxies = []
         seen = set()
@@ -1711,7 +1729,10 @@ class SiteProxyExtractor:
                 "endpoint",
                 "server address",
                 "address",
-                "ipport proxy"
+                "ipport proxy",
+                "endpoint protocol",
+                "proxy endpoint protocol",
+                "proxy ip port protocol"
             },
             "protocol": {
                 "protocol",
@@ -1720,7 +1741,8 @@ class SiteProxyExtractor:
                 "proxy protocols",
                 "type",
                 "proxy type",
-                "scheme"
+                "scheme",
+                "endpoint protocol"
             },
             "country": {
                 "country",
@@ -1755,7 +1777,7 @@ class SiteProxyExtractor:
                 cell.get_text(" ", strip=True)
             ]
 
-            for attr in (
+            attributes = (
                 "title",
                 "aria-label",
                 "data-ip",
@@ -1769,7 +1791,9 @@ class SiteProxyExtractor:
                 "data-type",
                 "data-scheme",
                 "value"
-            ):
+            )
+
+            for attr in attributes:
                 value = cell.get(attr)
 
                 if value:
@@ -1804,8 +1828,49 @@ class SiteProxyExtractor:
                 if value
             ]
 
-        def get_cell_text(cell):
-            return " ".join(get_cell_values(cell))
+        def normalize_protocol_text(value):
+            value = str(value or "")
+
+            value = re.sub(
+                r"(?i)\bhttps?\s+(?:passed|failed|success|successful|"
+                r"response|check|checked|test|tested|status)\b",
+                " ",
+                value
+            )
+
+            value = re.sub(
+                r"(?i)\b(?:exit|observed success|last checked|"
+                r"latency|uptime|anonymous|anonymity)\b",
+                " ",
+                value
+            )
+
+            return value
+
+        def extract_protocols(values):
+            found = []
+
+            for value in values:
+                value = normalize_protocol_text(value)
+
+                matches = re.findall(
+                    r"(?i)(?<![a-z0-9])"
+                    r"(socks\s*4|socks\s*5|socks4|socks5|https|http)"
+                    r"(?![a-z0-9])",
+                    value
+                )
+
+                for match in matches:
+                    normalized = re.sub(
+                        r"\s+",
+                        "",
+                        match
+                    ).upper()
+
+                    if normalized in valid_types and normalized not in found:
+                        found.append(normalized)
+
+            return found
 
         def get_header_map(cells):
             indexes = empty_indexes()
@@ -1818,6 +1883,18 @@ class SiteProxyExtractor:
                 if not header:
                     continue
 
+                header = re.sub(
+                    r"[/_|-]+",
+                    " ",
+                    header
+                )
+
+                header = re.sub(
+                    r"\s+",
+                    " ",
+                    header
+                ).strip()
+
                 for field, aliases in header_aliases.items():
                     if header in aliases:
                         indexes[field].append(index)
@@ -1828,6 +1905,26 @@ class SiteProxyExtractor:
                     and index not in indexes["combined"]
                 ):
                     indexes["combined"].append(index)
+
+                if (
+                    any(word in header for word in ("endpoint", "proxy address"))
+                    and index not in indexes["combined"]
+                ):
+                    indexes["combined"].append(index)
+
+                if (
+                    any(word in header for word in ("protocol", "scheme", "proxy type"))
+                    and index not in indexes["protocol"]
+                ):
+                    indexes["protocol"].append(index)
+
+                if (
+                    "country" in header
+                    or "location" in header
+                    or "region" in header
+                ):
+                    if index not in indexes["country"]:
+                        indexes["country"].append(index)
 
             return indexes
 
@@ -1847,8 +1944,12 @@ class SiteProxyExtractor:
                 if index >= len(cells):
                     continue
 
-                for protocol in self.detect_protocols(cells[index]):
-                    if protocol in valid_types and protocol not in found:
+                protocols = extract_protocols(
+                    get_cell_values(cells[index])
+                )
+
+                for protocol in protocols:
+                    if protocol not in found:
                         found.append(protocol)
 
             if found:
@@ -1858,30 +1959,24 @@ class SiteProxyExtractor:
                 if index >= len(cells):
                     continue
 
-                for value in get_cell_values(cells[index]):
-                    protocol = self.extract_protocol_from_url(value)
+                protocols = extract_protocols(
+                    get_cell_values(cells[index])
+                )
 
-                    if protocol in valid_types and protocol not in found:
+                for protocol in protocols:
+                    if protocol not in found:
                         found.append(protocol)
 
             if found:
                 return found
 
-            protocol_pattern = re.compile(
-                r"(?i)^(?:https?|socks\s*4|socks\s*5|socks4|socks5)"
-                r"(?:\s*(?:,|/|&|\band\b)\s*"
-                r"(?:https?|socks\s*4|socks\s*5|socks4|socks5))*"
-                r"(?:\s+proxy)?$"
-            )
-
             for cell in cells:
-                text = cell.get_text(" ", strip=True)
+                protocols = extract_protocols(
+                    get_cell_values(cell)
+                )
 
-                if not text or not protocol_pattern.fullmatch(text):
-                    continue
-
-                for protocol in self.detect_protocols(cell):
-                    if protocol in valid_types and protocol not in found:
+                for protocol in protocols:
+                    if protocol not in found:
                         found.append(protocol)
 
             if found:
@@ -1894,7 +1989,7 @@ class SiteProxyExtractor:
 
             if country_indexes:
                 country_values = [
-                    get_cell_text(cells[index]).strip()
+                    " ".join(get_cell_values(cells[index]))
                     for index in country_indexes
                     if index < len(cells)
                 ]
@@ -1902,12 +1997,16 @@ class SiteProxyExtractor:
                 meaningful_values = [
                     value
                     for value in country_values
-                    if value.lower() not in {
-                        "", "-", "--", "n/a", "na", "unknown", "null", "none"
+                    if value.lower().strip() not in {
+                        "", "-", "--", "n/a", "na",
+                        "unknown", "null", "none"
                     }
                 ]
 
-                if any(self.is_iran(value) for value in meaningful_values):
+                if any(
+                    self.is_iran(value)
+                    for value in meaningful_values
+                ):
                     return True, True
 
                 if meaningful_values:
@@ -1920,22 +2019,28 @@ class SiteProxyExtractor:
                     country_value = tag.get("data-country")
 
                     if country_value:
-                        return self.is_iran(str(country_value)), True
+                        return self.is_iran(
+                            str(country_value)
+                        ), True
 
-                    for attr in ("title", "aria-label", "alt"):
+                    for attr in (
+                        "title",
+                        "aria-label",
+                        "alt"
+                    ):
                         value = tag.get(attr)
 
                         if not value:
                             continue
 
-                        text = str(value).strip()
+                        value = str(value).strip()
 
-                        if self.is_iran(text):
+                        if self.is_iran(value):
                             return True, True
 
                         if re.search(
                             r"(?i)\b(?:country|location)\s*[:=]",
-                            text
+                            value
                         ):
                             return False, True
 
@@ -1945,24 +2050,26 @@ class SiteProxyExtractor:
             if cell is None:
                 return None
 
-            values = get_cell_values(cell)
+            for value in get_cell_values(cell):
+                value = str(value).strip()
 
-            if field == "ip":
-                for value in values:
+                if field == "ip":
                     match = re.search(
                         rf"(?<![\d.])({IPV4_FULL})(?![\d.])",
-                        str(value)
+                        value
                     )
 
                     if match:
                         return match.group(1)
 
-            elif field == "port":
-                for value in values:
-                    value = str(value).strip()
+                elif field == "port":
+                    match = re.fullmatch(
+                        r"\D*(\d{1,5})\D*",
+                        value
+                    )
 
-                    if re.fullmatch(r"\d{1,5}", value):
-                        return value
+                    if match:
+                        return match.group(1)
 
             return None
 
@@ -1971,7 +2078,9 @@ class SiteProxyExtractor:
                 if index >= len(cells):
                     continue
 
-                proxy = self.extract_endpoint_from_cell(cells[index])
+                proxy = self.extract_endpoint_from_cell(
+                    cells[index]
+                )
 
                 if proxy:
                     return proxy
@@ -1984,7 +2093,10 @@ class SiteProxyExtractor:
                     if index >= len(cells):
                         continue
 
-                    value = get_scalar_value(cells[index], "ip")
+                    value = get_scalar_value(
+                        cells[index],
+                        "ip"
+                    )
 
                     if value and value not in ip_values:
                         ip_values.append(value)
@@ -1993,7 +2105,10 @@ class SiteProxyExtractor:
                     if index >= len(cells):
                         continue
 
-                    value = get_scalar_value(cells[index], "port")
+                    value = get_scalar_value(
+                        cells[index],
+                        "port"
+                    )
 
                     if value and value not in port_values:
                         port_values.append(value)
@@ -2007,7 +2122,9 @@ class SiteProxyExtractor:
                 return None
 
             for cell in cells:
-                proxy = self.extract_endpoint_from_cell(cell)
+                proxy = self.extract_endpoint_from_cell(
+                    cell
+                )
 
                 if proxy:
                     return proxy
@@ -2152,7 +2269,10 @@ class SiteProxyExtractor:
             not proxies
             and not country_column_detected
         ):
-            text_content = soup.get_text("\n", strip=True)
+            text_content = soup.get_text(
+                "\n",
+                strip=True
+            )
 
             logger.debug(
                 f"parse_general_html fallback -> "
@@ -2168,12 +2288,21 @@ class SiteProxyExtractor:
 
             for match in url_pattern.finditer(text_content):
                 protocol, ip, port = match.groups()
-                proxy = self.extract_valid_ip_port(ip, port)
+
+                proxy = self.extract_valid_ip_port(
+                    ip,
+                    port
+                )
 
                 if proxy:
-                    add_proxy(proxy, [protocol.upper()])
+                    add_proxy(
+                        proxy,
+                        [protocol.upper()]
+                    )
 
-            structured_blocks = soup.find_all(["pre", "code"])
+            structured_blocks = soup.find_all(
+                ["pre", "code"]
+            )
 
             if not tables:
                 structured_text = text_content
@@ -2189,7 +2318,9 @@ class SiteProxyExtractor:
                 )
 
                 for line in structured_text.splitlines():
-                    match = endpoint_pattern.fullmatch(line.strip())
+                    match = endpoint_pattern.fullmatch(
+                        line.strip()
+                    )
 
                     if not match:
                         continue
@@ -2200,7 +2331,10 @@ class SiteProxyExtractor:
                     )
 
                     if proxy:
-                        add_proxy(proxy, [configured_type])
+                        add_proxy(
+                            proxy,
+                            [configured_type]
+                        )
 
         logger.info(
             f"parse_general_html completed -> "
@@ -2240,7 +2374,16 @@ class SiteProxyExtractor:
         api_site = "proxyscrape.com" in original_domain
 
         if "proxyspace.pro" in original_domain:
-            base_url = url.rstrip("/") + "/"
+            parsed_url = urlparse(url)
+
+            base_path = parsed_url.path.rstrip("/") + "/"
+
+            base_url = parsed_url._replace(
+                path=base_path,
+                params="",
+                query="",
+                fragment=""
+            ).geturl()
 
             protocol_files = {
                 "http.txt": "HTTP",
@@ -2272,6 +2415,11 @@ class SiteProxyExtractor:
                     if proxy not in seen_proxies:
                         seen_proxies.add(proxy)
                         all_proxies.append(proxy)
+
+                logger.info(
+                    f"ProxySpace {proxy_type} -> "
+                    f"{len(found)} proxies"
+                )
 
             logger.info(
                 f"ProxySpace completed: {url} -> "

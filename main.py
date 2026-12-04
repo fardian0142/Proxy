@@ -107,7 +107,7 @@ TEXT_FOOTER = (
     "\n\n➖➖➖➖➖➖➖➖"
     "\n<blockquote>@AristaProxy</blockquote>"
     "\n➖➖➖➖➖➖➖➖"
-    "\n#Arista #پروکسی #proxy #MTProto #SOCKS5 #WebProxy"
+    "\n#Arista #پروکسی #proxy #HTTP #HTTPS #SOCKS4 #SOCKS5"
 )
 
 

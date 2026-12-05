@@ -2051,51 +2051,31 @@ class SiteProxyExtractor:
             return True, False
 
         def get_scalar_value(cell, field):
-    if cell is None:
-        return None
+            if cell is None:
+                return None
 
-    visible_elements = [
-        el for el in cell.find_all(True)
-        if "display:none" not in (el.get("style", "") or "")
-        and "display: none" not in (el.get("style", "") or "")
-    ]
+            for value in get_cell_values(cell):
+                value = str(value).strip()
 
-    if visible_elements:
-        visible_text = " ".join(
-            el.get_text(" ", strip=True)
-            for el in visible_elements
-            if el.name in ("a", "span", "td", "div")
-        ).strip()
+                if field == "ip":
+                    match = re.search(
+                        rf"(?<![\d.])({IPV4_FULL})(?![\d.])",
+                        value
+                    )
 
-        if visible_text:
-            candidates = [visible_text]
-        else:
-            candidates = get_cell_values(cell)
-    else:
-        candidates = get_cell_values(cell)
+                    if match:
+                        return match.group(1)
 
-    for value in candidates:
-        value = str(value).strip()
+                elif field == "port":
+                    match = re.fullmatch(
+                        r"\D*(\d{1,5})\D*",
+                        value
+                    )
 
-        if field == "ip":
-            match = re.search(
-                rf"(?<![\d.])({IPV4_FULL})(?![\d.])",
-                value
-            )
+                    if match:
+                        return match.group(1)
 
-            if match:
-                return match.group(1)
-
-        elif field == "port":
-            ports = re.findall(
-                r"(?<![\d])(\d{2,5})(?![\d])",
-                value
-            )
-
-            if ports:
-                return max(ports, key=lambda p: int(p))
-
-    return None
+            return None
 
         def get_endpoint(cells, indexes):
             for index in indexes["combined"]:

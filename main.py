@@ -2068,13 +2068,23 @@ class SiteProxyExtractor:
                         return match.group(1)
 
                 elif field == "port":
-                    match = re.fullmatch(
-                        r"\D*(\d{1,5})\D*",
+                    numbers = re.findall(
+                        r"\b(\d{1,5})\b",
                         value
                     )
 
-                    if match:
-                        return match.group(1)
+                    if numbers:
+                        valid_ports = [
+                            num
+                            for num in numbers
+                            if 1 <= int(num) <= 65535
+                        ]
+
+                        if valid_ports:
+                            return max(
+                                valid_ports,
+                                key=int
+                            )
 
             return None
 
@@ -2872,25 +2882,40 @@ class TelegramSender:
             return None
 
     def send_sticker(self, sticker_id: str) -> Optional[int]:
-        result = self._request(
-            "sendSticker",
-            {
-                "chat_id": self.chat_id,
-                "sticker": sticker_id
-            }
-        )
+        data = {
+            "chat_id": self.chat_id,
+            "sticker": sticker_id
+        }
 
-        if result and result.get("ok"):
-            message_id = result["result"]["message_id"]
-
-            logger.info(
-                f"Sticker sent successfully: {message_id}"
+        for attempt in range(SEND_RETRIES + 1):
+            result = self._request(
+                "sendSticker",
+                data
             )
 
-            return message_id
+            if result and result.get("ok"):
+                message_id = result["result"]["message_id"]
+
+                logger.info(
+                    f"Sticker sent successfully: {message_id}"
+                )
+
+                return message_id
+
+            if attempt < SEND_RETRIES:
+                delay = 2 * (attempt + 1)
+
+                logger.warning(
+                    f"sendSticker attempt {attempt + 1}/"
+                    f"{SEND_RETRIES + 1} failed, "
+                    f"retrying in {delay}s..."
+                )
+
+                time.sleep(delay)
 
         logger.warning(
-            f"Failed to send sticker: {sticker_id}"
+            f"Failed to send sticker after "
+            f"{SEND_RETRIES + 1} attempts: {sticker_id}"
         )
 
         return None

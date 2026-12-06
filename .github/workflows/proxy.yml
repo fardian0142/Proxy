@@ -1,4 +1,4 @@
-name: AristaProxy MTProto & SOCKS5 Extractor
+name: AristaProxy Extractor
 
 on:
   workflow_dispatch:
@@ -31,15 +31,25 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run proxy extractor
-        run: python main.py
+      - name: Run Telegram extractor
+        continue-on-error: true
+        run: python telegram_extractor.py
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           TELEGRAM_CHANNELS: ${{ secrets.TELEGRAM_CHANNELS }}
+
+      - name: Run Site extractor
+        if: always()
+        continue-on-error: true
+        run: python site_extractor.py
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           PROXY_SITES: ${{ secrets.PROXY_SITES }}
 
       - name: Send update trigger to worker
+        if: always()
         run: |
           curl -X POST ${{ secrets.WORKER_URL }} \
             -H "Content-Type: application/json" \

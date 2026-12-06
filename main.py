@@ -84,6 +84,7 @@ KEEP_HOURS = 24
 REQUEST_TIMEOUT = 20
 TELEGRAM_TIMEOUT = 30
 REQUEST_RETRIES = 2
+SEND_RETRIES = 3
 
 DB_PATH = "sent_proxies.db"
 
@@ -2912,13 +2913,29 @@ class TelegramSender:
                 ensure_ascii=False
             )
 
-        result = self._request(
-            "sendMessage",
-            data
-        )
+        for attempt in range(SEND_RETRIES + 1):
+            result = self._request(
+                "sendMessage",
+                data
+            )
 
-        if result and result.get("ok"):
-            return result["result"]["message_id"]
+            if result and result.get("ok"):
+                return result["result"]["message_id"]
+
+            if attempt < SEND_RETRIES:
+                delay = 2 * (attempt + 1)
+
+                logger.warning(
+                    f"sendMessage attempt {attempt + 1}/"
+                    f"{SEND_RETRIES + 1} failed, "
+                    f"retrying in {delay}s..."
+                )
+
+                time.sleep(delay)
+
+        logger.error(
+            f"sendMessage failed after {SEND_RETRIES + 1} attempts."
+        )
 
         return None
 

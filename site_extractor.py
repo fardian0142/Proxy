@@ -45,7 +45,7 @@ IPV4_FULL = rf"{IPV4}(?:\.{IPV4}){{3}}"
 
 MAX_SITE_PROXIES_PER_TYPE = 100
 MAX_SITE_PAGES = 5
-REQUEST_TIMEOUT = 20
+REQUEST_TIMEOUT = 35
 REQUEST_RETRIES = 2
 
 
@@ -113,6 +113,51 @@ class SiteProxyExtractor:
         if not 1 <= port <= 65535:
             return None
         return f"{ip}:{port}"
+
+    @staticmethod
+    def extract_ip_candidate(value):
+        if not value:
+            return None
+
+        matches = re.findall(
+            rf"(?<![\d.])({IPV4_FULL})(?![\d.])",
+            str(value)
+        )
+
+        for candidate in matches:
+            try:
+                ip = ipaddress.IPv4Address(candidate)
+                if ip.is_global:
+                    return str(ip)
+            except ValueError:
+                continue
+
+        return None
+
+    @staticmethod
+    def extract_port_candidate(value):
+        if not value:
+            return None
+
+        value = str(value).strip()
+
+        exact_match = re.fullmatch(r"(\d{1,5})", value)
+        if exact_match:
+            port = int(exact_match.group(1))
+            if 1 <= port <= 65535:
+                return str(port)
+
+        labeled_match = re.search(
+            r"(?i)(?:port|پورت)\s*[:=]\s*(\d{1,5})\b",
+            value
+        )
+
+        if labeled_match:
+            port = int(labeled_match.group(1))
+            if 1 <= port <= 65535:
+                return str(port)
+
+        return None
 
     @staticmethod
     def decode_data_p(value):
@@ -385,6 +430,7 @@ class SiteProxyExtractor:
                 if meaningful:
                     return False, True
                 return True, False
+
             for cell in cells:
                 for tag in [cell] + cell.find_all(True):
                     cv = tag.get("data-country")
@@ -399,23 +445,33 @@ class SiteProxyExtractor:
                             return True, True
                         if re.search(r"(?i)\b(?:country|location)\s*[:=]", v):
                             return False, True
+
+            page_has_iran = (
+                "🇮🇷" in html_text
+                or "iran" in html_text.lower()
+                or "ایران" in html_text
+            )
+
+            if page_has_iran:
+                return True, True
+
             return True, False
 
         def get_scalar_value(cell, field):
             if cell is None:
                 return None
+
             for value in get_cell_values(cell):
-                value = str(value).strip()
                 if field == "ip":
-                    match = re.search(rf"(?<![\d.])({IPV4_FULL})(?![\d.])", value)
-                    if match:
-                        return match.group(1)
+                    result = self.extract_ip_candidate(value)
                 elif field == "port":
-                    numbers = re.findall(r"\b(\d{1,5})\b", value)
-                    if numbers:
-                        valid = [n for n in numbers if 1 <= int(n) <= 65535]
-                        if valid:
-                            return max(valid, key=int)
+                    result = self.extract_port_candidate(value)
+                else:
+                    return None
+
+                if result:
+                    return result
+
             return None
 
         def get_endpoint(cells, indexes):
@@ -741,8 +797,8 @@ async def run():
     text_groups = [
         (http_list, "🌐 🅷🆃🆃🅿️ 🅿️🆁🅾️🆇🆈", "HTTP", STICKER_HTTP),
         (https_list, "🔒 🅷🆃🆃🅿️🆂 🅿️🆁🅾️🆇🆈", "HTTPS", STICKER_HTTPS),
-        (socks4_list, "🧦 🆂🅾🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈", "SOCKS4", STICKER_SOCKS4),
-        (socks5_list, "🧦 🆂🅾🅲🅺🆂5⃣ 🅿️🆁🅾️🆇🆈", "SOCKS5", STICKER_SOCKS5),
+        (socks4_list, "🧦 🆂🅾️🅲🅺🆂4⃣ 🅿️🆁🅾️🆇🆈", "SOCKS4", STICKER_SOCKS4),
+        (socks5_list, "🧦 🆂🅾️🅲🅺🆂5⃣ 🅿️🆁🅾️🆇🆈", "SOCKS5", STICKER_SOCKS5),
     ]
 
     sent_count = 0

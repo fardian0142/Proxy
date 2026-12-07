@@ -606,6 +606,14 @@ class SiteProxyExtractor:
             original_path += "/"
         api_site = original_domain == "api.proxyscrape.com"
 
+        plain_http_api = (
+            original_domain == "thefreeproxylist.com"
+            and original_path.startswith("/api/proxy-list")
+        ) or (
+            original_domain == "proxy-list.download"
+            and original_path.startswith("/api/v1/get")
+        )
+
         if "proxyspace.pro" in original_domain:
             parsed_url = urlparse(url)
             base_path = parsed_url.path.rstrip("/") + "/"
@@ -677,6 +685,8 @@ class SiteProxyExtractor:
                 current_domain = urlparse(current_url).netloc.lower().removeprefix("www.")
                 if api_site:
                     proxies = self.parse_proxyscrape_api(html_text)
+                elif plain_http_api:
+                    proxies = self.parse_proxyspace_txt(html_text, "HTTP")
                 else:
                     proxies = self.parse_general_html(html_text, default_type)
                 logger.debug(f"Parsed {current_url} -> raw={len(proxies)} proxies")
@@ -684,7 +694,7 @@ class SiteProxyExtractor:
                     if proxy not in seen_proxies:
                         seen_proxies.add(proxy)
                         all_proxies.append(proxy)
-                if api_site:
+                if api_site or plain_http_api:
                     break
                 soup = BeautifulSoup(html_text, "html.parser")
                 current_parsed = urlparse(current_url)

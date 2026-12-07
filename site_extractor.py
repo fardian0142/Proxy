@@ -747,40 +747,85 @@ class SiteProxyExtractor:
         seen = set()
         stats = {"HTTP": 0, "HTTPS": 0, "SOCKS4": 0, "SOCKS5": 0}
         valid_types = set(stats)
+
         logger.info(f"Starting collection from {len(PROXY_SITES)} sites")
+
         for site_index, (url, p_type) in enumerate(PROXY_SITES, start=1):
             configured_type = (p_type or "").strip().upper()
-            logger.info(f"Processing site {site_index}/{len(PROXY_SITES)}: {url} ({configured_type})")
+            logger.info(
+                f"Processing site {site_index}/{len(PROXY_SITES)}: "
+                f"{url} ({configured_type})"
+            )
+
             found = self.extract_from_site(url, configured_type)
             site_new = 0
+
+            rejected = {
+                "invalid_type": 0,
+                "invalid_format": 0,
+                "invalid_ip_port": 0,
+                "duplicate_site": 0,
+                "already_sent": 0,
+                "type_limit": 0
+            }
+
             for ip_port, actual_type in found:
                 actual_type = (actual_type or "").strip().upper()
+
                 if actual_type not in valid_types:
+                    rejected["invalid_type"] += 1
                     continue
+
                 match = re.fullmatch(rf"({IPV4_FULL}):(\d{{1,5}})", ip_port)
+
                 if not match:
+                    rejected["invalid_format"] += 1
                     continue
+
                 ip, port = match.groups()
                 normalized = self.extract_valid_ip_port(ip, port)
+
                 if not normalized:
+                    rejected["invalid_ip_port"] += 1
                     continue
+
                 key = (normalized, actual_type)
+
                 if key in seen:
+                    rejected["duplicate_site"] += 1
                     continue
+
                 if self.is_proxy_already_sent(normalized, actual_type):
+                    rejected["already_sent"] += 1
                     continue
+
                 if stats[actual_type] >= MAX_SITE_PROXIES_PER_TYPE:
+                    rejected["type_limit"] += 1
                     continue
+
                 seen.add(key)
                 stats[actual_type] += 1
                 all_proxies.append((normalized, actual_type))
                 site_new += 1
-            logger.info(f"Site completed: {url} -> {site_new} new unique proxies")
+
+            logger.info(
+                f"Site statistics: {url} | "
+                f"Extracted: {len(found)} | "
+                f"New: {site_new} | "
+                f"Already sent: {rejected['already_sent']} | "
+                f"Duplicate: {rejected['duplicate_site']} | "
+                f"Invalid type: {rejected['invalid_type']} | "
+                f"Invalid format: {rejected['invalid_format']} | "
+                f"Invalid IP/Port: {rejected['invalid_ip_port']} | "
+                f"Type limit: {rejected['type_limit']}"
+            )
+
         logger.info(
             f"Total site proxies collected: {len(all_proxies)} | "
             f"HTTP: {stats['HTTP']} | HTTPS: {stats['HTTPS']} | "
             f"SOCKS4: {stats['SOCKS4']} | SOCKS5: {stats['SOCKS5']}"
         )
+
         return all_proxies
 
 

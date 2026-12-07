@@ -157,6 +157,15 @@ class SiteProxyExtractor:
             if 1 <= port <= 65535:
                 return str(port)
 
+        numbers = re.findall(r"\b(\d{1,5})\b", value)
+        if numbers:
+            valid_ports = [
+                num for num in numbers
+                if 1 <= int(num) <= 65535
+            ]
+            if valid_ports:
+                return max(valid_ports, key=int)
+
         return None
 
     @staticmethod
@@ -224,8 +233,6 @@ class SiteProxyExtractor:
         for attempt in range(REQUEST_RETRIES + 1):
             try:
                 response = self.session.get(url, timeout=REQUEST_TIMEOUT)
-                logger.debug(f"Fetch {url} -> status={response.status_code}, "
-                             f"length={len(response.text) if response.text else 0}")
                 if response.status_code == 200:
                     return response.text
                 if response.status_code == 429 or response.status_code >= 500:
@@ -518,7 +525,6 @@ class SiteProxyExtractor:
             return added
 
         tables = soup.find_all("table")
-        logger.debug(f"parse_general_html -> tables_found={len(tables)}")
         country_column_detected = False
 
         for table_index, table in enumerate(tables):
@@ -545,13 +551,6 @@ class SiteProxyExtractor:
                 if indexes["country"]:
                     country_column_detected = True
             start_index = (header_row_index + 1) if header_row_index is not None else 0
-            logger.debug(
-                f"Table #{table_index}: rows={len(rows)}, header={header_row_index}, "
-                f"ip={indexes['ip']}, port={indexes['port']}, "
-                f"combined={indexes['combined']}, protocol={indexes['protocol']}, "
-                f"country={indexes['country']}"
-            )
-            table_count = 0
             for row in rows[start_index:]:
                 cells = get_cells(row)
                 if not cells:
@@ -563,12 +562,10 @@ class SiteProxyExtractor:
                 if not proxy:
                     continue
                 at = get_row_protocols(cells, indexes)
-                table_count += add_proxy(proxy, at)
-            logger.debug(f"Table #{table_index} -> extracted={table_count}")
+                add_proxy(proxy, at)
 
         if not tables or (not proxies and not country_column_detected):
             text_content = soup.get_text("\n", strip=True)
-            logger.debug(f"parse_general_html fallback -> text_len={len(text_content)}, tables={len(tables)}")
             url_pattern = re.compile(rf"(?i)\b(https?|socks4|socks5)://[^\s<>\"'()]*?({IPV4_FULL}):(\d{{1,5}})")
             for match in url_pattern.finditer(text_content):
                 protocol, ip, port = match.groups()
@@ -589,7 +586,7 @@ class SiteProxyExtractor:
                     proxy = self.extract_valid_ip_port(match.group(1), match.group(2))
                     if proxy:
                         add_proxy(proxy, [configured_type])
-        logger.info(f"parse_general_html completed -> {len(proxies)} unique proxies")
+
         return proxies
 
     def extract_from_site(self, url, default_type):
@@ -626,15 +623,12 @@ class SiteProxyExtractor:
                 file_url = urljoin(base_url, filename)
                 text = self.fetch_page(file_url)
                 if not text:
-                    logger.warning(f"ProxySpace file unavailable: {file_url}")
                     continue
                 found = self.parse_proxyspace_txt(text, proxy_type)
                 for proxy in found:
                     if proxy not in seen_proxies:
                         seen_proxies.add(proxy)
                         all_proxies.append(proxy)
-                logger.info(f"ProxySpace {proxy_type} -> {len(found)} proxies")
-            logger.info(f"ProxySpace completed: {url} -> {len(all_proxies)} proxies")
             return all_proxies
 
         def is_valid_pagination_path(candidate_path):
@@ -673,12 +667,10 @@ class SiteProxyExtractor:
         while current_url and pages_processed < MAX_SITE_PAGES:
             current_url = current_url.strip()
             if current_url in visited_urls:
-                logger.warning(f"Repeated pagination URL detected: {current_url}")
                 break
             visited_urls.add(current_url)
             html_text = self.fetch_page(current_url)
             if not html_text:
-                logger.info(f"Site fetch failed: {current_url} (page={pages_processed + 1})")
                 break
             pages_processed += 1
             try:
@@ -689,7 +681,6 @@ class SiteProxyExtractor:
                     proxies = self.parse_proxyspace_txt(html_text, "HTTP")
                 else:
                     proxies = self.parse_general_html(html_text, default_type)
-                logger.debug(f"Parsed {current_url} -> raw={len(proxies)} proxies")
                 for proxy in proxies:
                     if proxy not in seen_proxies:
                         seen_proxies.add(proxy)
@@ -727,9 +718,7 @@ class SiteProxyExtractor:
                 next_candidates.sort(key=lambda x: x[0], reverse=True)
                 next_link = next_candidates[0][1]
                 if next_link in visited_urls:
-                    logger.warning(f"Pagination loop prevented: {next_link}")
                     break
-                logger.debug(f"Pagination selected: {next_link}")
                 current_url = next_link
                 if pages_processed < MAX_SITE_PAGES:
                     time.sleep(0.5)
@@ -737,9 +726,6 @@ class SiteProxyExtractor:
                 logger.exception(f"Site extraction failed for {current_url}: {e}")
                 break
 
-        if pages_processed > 0:
-            logger.info(f"Site parsed: {url} -> {len(all_proxies)} proxies "
-                        f"(pages={pages_processed}, visited={len(visited_urls)})")
         return all_proxies
 
     def collect_all_site_proxies(self):
@@ -748,15 +734,8 @@ class SiteProxyExtractor:
         stats = {"HTTP": 0, "HTTPS": 0, "SOCKS4": 0, "SOCKS5": 0}
         valid_types = set(stats)
 
-        logger.info(f"Starting collection from {len(PROXY_SITES)} sites")
-
         for site_index, (url, p_type) in enumerate(PROXY_SITES, start=1):
             configured_type = (p_type or "").strip().upper()
-            logger.info(
-                f"Processing site {site_index}/{len(PROXY_SITES)}: "
-                f"{url} ({configured_type})"
-            )
-
             found = self.extract_from_site(url, configured_type)
             site_new = 0
 
@@ -809,15 +788,12 @@ class SiteProxyExtractor:
                 site_new += 1
 
             logger.info(
-                f"Site statistics: {url} | "
+                f"Site {site_index}/{len(PROXY_SITES)} | "
                 f"Extracted: {len(found)} | "
                 f"New: {site_new} | "
                 f"Already sent: {rejected['already_sent']} | "
                 f"Duplicate: {rejected['duplicate_site']} | "
-                f"Invalid type: {rejected['invalid_type']} | "
-                f"Invalid format: {rejected['invalid_format']} | "
-                f"Invalid IP/Port: {rejected['invalid_ip_port']} | "
-                f"Type limit: {rejected['type_limit']}"
+                f"Invalid: {rejected['invalid_type'] + rejected['invalid_format'] + rejected['invalid_ip_port']}"
             )
 
         logger.info(
@@ -832,8 +808,6 @@ class SiteProxyExtractor:
 async def run():
     init_db()
     deleted = clean_old_proxies()
-    if deleted:
-        logger.info(f"Cleaned {deleted} old proxies.")
 
     ext = SiteProxyExtractor()
     sender = TelegramSender(BOT_TOKEN, CHANNEL_ID)
@@ -870,7 +844,10 @@ async def run():
                 ext.sent_hashes.add(h)
             sent_count += len(successful)
 
-    logger.info(f"Site run completed. Sent: {sent_count} proxies.")
+    logger.info(
+        f"=== FINAL | Sites: {len(PROXY_SITES)} | "
+        f"New: {len(proxies)} | Sent: {sent_count} ==="
+    )
 
 
 if __name__ == "__main__":
